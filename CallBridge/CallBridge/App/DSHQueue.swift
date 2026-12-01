@@ -42,6 +42,9 @@ final class DSHQueue {
     }
     /// The pause reason already announced by a notification (D-23: one per pause, not one per call).
     private var notifiedPause: DSHPauseReason?
+    /// The Access key pair the Access-key notification was shown for. Not cleared when the
+    /// pause lifts, so the periodic recheck of a refused pair never notifies twice.
+    private var notifiedAccessPair: AccessKeyPair?
     /// The token the Worker answered unauthorized for, kept in memory only and never
     /// logged. needsPairing clears once the Keychain holds a different token, so a revoked
     /// token does not resend on every menu open.
@@ -110,6 +113,15 @@ final class DSHQueue {
     /// per call. The other pauses only show in the menu.
     private func notifyPauseOnce(_ reason: DSHPauseReason) {
         guard reason != notifiedPause else { return }
+        if reason == .needsAccessKey {
+            // Once per key pair: the 5-minute recheck of the same refused pair stays quiet.
+            let pair = AccessKeyPair(clientId: accessClientId, clientSecret: accessClientSecret)
+            guard shouldNotifyAccessPause(current: pair, lastNotified: notifiedAccessPair) else {
+                notifiedPause = reason
+                return
+            }
+            notifiedAccessPair = pair
+        }
         let message: String
         switch reason {
         case .needsAccessKey: message = "CallBridge-server: vul de Access-sleutel in bij Instellingen"

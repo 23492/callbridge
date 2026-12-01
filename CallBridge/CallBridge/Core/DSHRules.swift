@@ -59,6 +59,19 @@ func accessKeyPaused(clientId: String?, clientSecret: String?, refusal: AccessRe
     return now.timeIntervalSince(refusal.at) < accessRecheckInterval
 }
 
+/// The Access key a notification was shown for, kept in memory only (never logged).
+struct AccessKeyPair: Equatable {
+    let clientId: String?
+    let clientSecret: String?
+}
+
+/// D-23 for the Access key: one "vul de Access-sleutel in" notification per key pair. The
+/// pause lifts briefly every accessRecheckInterval to try the same pair again; a refusal of
+/// that same pair must not notify again. A different pair (fixed in Settings) does.
+func shouldNotifyAccessPause(current: AccessKeyPair, lastNotified: AccessKeyPair?) -> Bool {
+    current != lastNotified
+}
+
 /// Wait before the next try (D-13): 5 s, 30 s, then 5 minutes for every later attempt.
 func dshBackoffDelay(attempt: Int) -> TimeInterval {
     switch attempt {

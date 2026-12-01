@@ -53,6 +53,14 @@ check(!accessKeyPaused(clientId: "id", clientSecret: "a", refusal: refused, now:
 check(accessRecheckInterval == 300, "recheck interval is 5 minutes")
 check(accessKeyPaused(clientId: "id", clientSecret: nil, refusal: refused, now: t0.addingTimeInterval(9999)), "half a token stays paused, whatever the time")
 
+// One Access-key notification per key pair, not one per 5-minute recheck.
+let pairA = AccessKeyPair(clientId: "id", clientSecret: "a")
+check(shouldNotifyAccessPause(current: pairA, lastNotified: nil), "first refusal -> notify")
+check(!shouldNotifyAccessPause(current: pairA, lastNotified: pairA), "the same pair refused again after the recheck -> no second notification")
+check(shouldNotifyAccessPause(current: AccessKeyPair(clientId: "id", clientSecret: "b"), lastNotified: pairA), "a new secret refused -> notify again")
+check(shouldNotifyAccessPause(current: AccessKeyPair(clientId: "id2", clientSecret: "a"), lastNotified: pairA), "a new Client ID refused -> notify again")
+check(shouldNotifyAccessPause(current: AccessKeyPair(clientId: nil, clientSecret: nil), lastNotified: pairA), "key removed -> notify")
+
 // 404 while polling: only a session not yet sent on is re-uploaded; later stages may already
 // have a Task in Salesforce (old cockpit sessions), so they wait for a check.
 check(actionAfterNotFound(stage: .uploading) == .reupload, "404 in uploading -> re-upload (nothing can be written yet)")
