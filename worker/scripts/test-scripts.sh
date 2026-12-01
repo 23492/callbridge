@@ -45,26 +45,28 @@ case "\$*" in
   *) exit 9 ;;
 esac
 EOF
-printf '#!/usr/bin/env bash\necho -n 302\n' > "$W/bin/curl"
+# Access in front of the host: 302 to the team's cloudflareaccess.com login.
+printf '#!/usr/bin/env bash\necho -n "302 https://knoppsmart.cloudflareaccess.com/cdn-cgi/access/login/callbridge.knoppsmart.com"\n' > "$W/bin/curl"
 chmod +x "$W/bin/"*
 
-# ---------- sf-login-worker.sh ----------
-out=$(CLOUDFLARE_API_TOKEN=should-be-ignored SF="$W/bin/sf" WRANGLER="$W/bin/wrangler" "$HERE/sf-login-worker.sh" 2>&1) || { bad "sf-login-worker.sh exit $?"; echo "$out"; }
-check "sf-login: secret SF_REFRESH_TOKEN is exactly the refresh token" '[[ "$(cat "$W/log/secret-SF_REFRESH_TOKEN" 2>/dev/null)" == "$TOKEN" ]]'
-check "sf-login: the token is not in the output" '[[ "$out" != *"$TOKEN"* && "$out" != *"5Aep861"* ]]'
-check "sf-login: sf ran with a temporary HOME, not the real one" '! grep -qx "$HOME" "$W/log/sf-home" && [[ $(sort -u "$W/log/sf-home" | wc -l) -eq 1 ]]'
-check "sf-login: the temporary HOME is removed" '[[ ! -e "$(head -1 "$W/log/sf-home")" ]]'
-check "sf-login: wrangler ignored CLOUDFLARE_API_TOKEN (fake wrangler refuses it)" 'grep -q "^secret put SF_REFRESH_TOKEN" "$W/log/wrangler"'
-check "sf-login: the token is not in the wrangler arguments" '! grep -q "$TOKEN" "$W/log/wrangler"'
+# ---------- sf-login-worker.sh (fake Salesforce on 127.0.0.1, see test_sf_login.py) ----------
+if python3 -I "$HERE/test_sf_login.py"; then ok "sf-login: all login cases"; else bad "sf-login: see the lines above"; fi
 
-# A login that does not belong to PlatformCLI must not reach Cloudflare.
-sed -i 's/force:\/\/PlatformCLI::/force:\/\/OtherApp::/' "$W/bin/sf"
-rm -f "$W/log/secret-SF_REFRESH_TOKEN" "$W/log/sf-home"
-if out2=$(SF="$W/bin/sf" WRANGLER="$W/bin/wrangler" "$HERE/sf-login-worker.sh" 2>&1); then bad "sf-login: other client must fail"; else ok "sf-login: a non-PlatformCLI login stops the script"; fi
-check "sf-login: wrangler secret put never ran for a wrong client" '[[ ! -e "$W/log/secret-SF_REFRESH_TOKEN" ]]'
-check "sf-login: temporary HOME removed after a failure too" '[[ ! -e "$(head -1 "$W/log/sf-home")" ]]'
-check "sf-login: the message names no token" '[[ "$out2" == *"PlatformCLI"* && "$out2" != *"$TOKEN"* ]]'
-sed -i 's/force:\/\/OtherApp::/force:\/\/PlatformCLI::/' "$W/bin/sf"
+# ---------- put-secrets.sh ----------
+run_put() { WRANGLER="$W/bin/wrangler" "$HERE/put-secrets.sh" "$@" 2>&1; }
+rm -f "$W/log/secret-"* ; : > "$W/log/wrangler"
+out=$(printf 'aai-key-0123456789\ngem-key-0123456789\nhttps://hook.example.test/abc/0123456789\n' | CLOUDFLARE_API_TOKEN=should-be-ignored run_put) || { bad "put-secrets exit"; echo "$out"; }
+check "put-secrets: asks only for the missing ones, in order" '[[ "$out" == *"Plak ASSEMBLYAI_API_KEY"*"Plak GEMINI_API_KEY"*"Plak FLAG_WEBHOOK_URL"* ]]'
+check "put-secrets: each value lands in its own secret" '[[ "$(cat "$W/log/secret-ASSEMBLYAI_API_KEY")" == "aai-key-0123456789" && "$(cat "$W/log/secret-GEMINI_API_KEY")" == "gem-key-0123456789" && "$(cat "$W/log/secret-FLAG_WEBHOOK_URL")" == "https://hook.example.test/abc/0123456789" ]]'
+check "put-secrets: no value in the output or the wrangler arguments" '[[ "$out" != *"0123456789"* ]] && ! grep -q 0123456789 "$W/log/wrangler"'
+out=$(printf '\n' | run_put GEMINI_API_KEY) && bad "put-secrets: empty must fail" || ok "put-secrets: refuses an empty value"
+check "put-secrets: an empty value leaves the good secret alone" '[[ "$(cat "$W/log/secret-GEMINI_API_KEY")" == "gem-key-0123456789" ]]'
+out=$(printf 'http://not-https\n' | run_put FLAG_WEBHOOK_URL) && bad "put-secrets: non-https webhook must fail" || ok "put-secrets: refuses a webhook without https"
+out=$(printf 'x\n' | run_put SF_REFRESH_TOKEN) && bad "put-secrets: SF_REFRESH_TOKEN must be refused" || ok "put-secrets: refuses SF_REFRESH_TOKEN (login script only)"
+out=$(run_put </dev/null) || true
+check "put-secrets: nothing to do when all secrets exist" '[[ "$out" == *"Alle secrets staan al."* ]]'
+rm -f "$W/log/secret-"*
+: > "$W/log/wrangler"
 
 # ---------- deploy-worker.sh ----------
 cp "$WORKER/wrangler.toml" "$W/wrangler.toml"
@@ -88,12 +90,40 @@ check "deploy: never puts a secret" '! grep -q "^secret put" <(grep -v SF_REFRES
 out=$(run_deploy) || { bad "deploy rerun exit"; echo "$out"; }
 check "deploy: a second run reuses D1 and R2" '! grep -q "d1 create\|r2 bucket create" "$W/log/wrangler"'
 
-sed -i 's/^SF_DRY_RUN = "true"/SF_DRY_RUN = "false"/' "$W/wrangler.toml"
-if out=$(run_deploy); then bad "deploy: must refuse SF_DRY_RUN=false"; else ok "deploy: refuses a config with dry-run off"; fi
+# Receiving calls and real writes: refused unless the run says so on purpose, and only for exactly that change.
+deployed() { grep -q "^deploy$\|^deploy --config" "$W/log/wrangler"; }
+sed -i 's/^CALLBRIDGE_SWITCH = "off"/CALLBRIDGE_SWITCH = "live"/' "$W/wrangler.toml"
+: > "$W/log/wrangler"
+if out=$(run_deploy); then bad "deploy: must refuse CALLBRIDGE_SWITCH=live"; else ok "deploy: refuses a config that receives calls"; fi
+check "deploy: the switch refusal stops before any deploy" '! deployed && [[ "$out" == *"--allow-receive"* ]]'
+: > "$W/log/wrangler"
+out=$(run_deploy --allow-receive) || { bad "deploy --allow-receive exit"; echo "$out"; }
+check "deploy: --allow-receive deploys with receiving on" 'deployed && [[ "$out" == *"ontvangen AAN (bewust, --allow-receive)"* ]]'
+sed -i 's/^CALLBRIDGE_SWITCH = "live"/CALLBRIDGE_SWITCH = "off"/' "$W/wrangler.toml"
+: > "$W/log/wrangler"
+if out=$(run_deploy --allow-receive); then bad "deploy: --allow-receive with the switch off must fail"; else ok "deploy: --allow-receive demands the switch on in the config"; fi
 
-printf '#!/usr/bin/env bash\necho -n 200\n' > "$W/bin/curl"
-sed -i 's/^SF_DRY_RUN = "false"/SF_DRY_RUN = "true"/' "$W/wrangler.toml"
-if out=$(run_deploy); then bad "deploy: an open host (200 without login) must fail"; else ok "deploy: fails when the host answers 200 without Access"; fi
+sed -i 's/^SF_DRY_RUN = "true"/SF_DRY_RUN = "false"/' "$W/wrangler.toml"
+: > "$W/log/wrangler"
+if out=$(run_deploy); then bad "deploy: must refuse SF_DRY_RUN=false"; else ok "deploy: refuses a config with dry-run off"; fi
+check "deploy: the dry-run refusal stops before any deploy" '! deployed'
+sed -i 's/^CALLBRIDGE_SWITCH = "off"/CALLBRIDGE_SWITCH = "live"/' "$W/wrangler.toml"
+if out=$(run_deploy --allow-live-writes); then bad "deploy: --allow-live-writes alone must fail"; else ok "deploy: --allow-live-writes needs --allow-receive"; fi
+: > "$W/log/wrangler"
+out=$(run_deploy --allow-receive --allow-live-writes) || { bad "deploy live exit"; echo "$out"; }
+check "deploy: both flags deploy with real writes" 'deployed && [[ "$out" == *"Salesforce ECHT (bewust, --allow-live-writes)"* ]]'
+sed -i 's/^CALLBRIDGE_SWITCH = "live"/CALLBRIDGE_SWITCH = "off"/; s/^SF_DRY_RUN = "false"/SF_DRY_RUN = "true"/' "$W/wrangler.toml"
+
+# The Access check: only a 302 to cloudflareaccess.com counts; the Worker's own 403 does not.
+for answer in "200 " "403 " "401 " "302 https://evil.test/login"; do
+  printf '#!/usr/bin/env bash\necho -n "%s"\n' "$answer" > "$W/bin/curl"
+  if out=$(run_deploy); then bad "deploy: '$answer' must fail the Access check"; else ok "deploy: '${answer% }' without an Access redirect fails the check"; fi
+done
+printf '#!/usr/bin/env bash\necho -n "000 "\n' > "$W/bin/curl"
+if out=$(run_deploy); then bad "deploy: an unreachable host must not pass"; else ok "deploy: an unreachable host does not pass the Access check"; fi
+
+# npm run deploy goes through the script, not around it.
+check "deploy: npm run deploy runs the script" 'python3 -I -c "import json,sys; sys.exit(0 if json.load(open(\"$WORKER/package.json\"))[\"scripts\"][\"deploy\"] == \"scripts/deploy-worker.sh\" else 1)"'
 
 echo
 if ((fails)); then echo "$fails failed"; exit 1; fi
