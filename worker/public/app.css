@@ -2,3 +2,15 @@
 .calls-wrap { overflow-x: auto; }
 pre.payload { white-space: pre-wrap; word-break: break-word; font-size: var(--tui-text-sm, 12px); margin: 0; }
 td .tui-status { white-space: nowrap; }
+.sf-entry { padding: 10px 0; border-top: 1px solid var(--border); }
+.sf-entry:first-child { border-top: 0; padding-top: 0; }
+.sf-entry pre { margin-top: 6px; }
+section.card[data-component="fout"] { margin-bottom: 16px; }
+/* Smal scherm: elke rij wordt een blok, zodat status en knop zichtbaar blijven zonder horizontaal scrollen. */
+@media (max-width: 640px) {
+  .calls-wrap thead { display: none; }
+  .calls-wrap tr, .calls-wrap td { display: block; }
+  .calls-wrap tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .calls-wrap td { padding: 2px 0; border: 0; }
+  .calls-wrap td:empty { display: none; }
+}

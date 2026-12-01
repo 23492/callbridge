@@ -37,11 +37,11 @@ async function list() {
   const o = await api('overview')
   const rows = o.calls.map((c) => `
     <tr data-component="gesprek">
-      <td class="tui-nowrap tui-num">${esc(when(c.startedAt))}</td>
+      <td class="tui-nowrap tui-num" data-label="Gesprek">${esc(when(c.startedAt))}</td>
       <td><a href="#/call/${esc(c.clientRef)}">${esc(c.who)}</a><div class="sub">${esc(c.direction)}${c.phone ? ' · ' + esc(c.phone) : ''}</div></td>
       <td>${statusHtml(c)}</td>
       <td>${c.error ? esc(c.error) : c.duplicateOf ? 'Zelfde opname als ' + esc(c.duplicateOf.slice(0, 8)) : ''}</td>
-      <td>${c.retry ? `<button class="btn-sm" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : ''}</td>
+      <td>${c.retry ? `<button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : ''}</td>
     </tr>`).join('')
   app.innerHTML = `
     <div class="head">
@@ -86,19 +86,26 @@ async function list() {
 async function detail(ref) {
   const c = await api(`calls/${encodeURIComponent(ref)}`)
   const actions = (c.actions ?? []).map((a) => `<li>${esc(a.description)}${a.due_date ? ` <span class="src">${esc(a.due_date)}</span>` : ''}${a.is_follow_up_call ? ' <span class="badge-outline">follow-up call</span>' : ''}</li>`).join('')
+  // ContentNote.Content is base64 HTML; show it decoded next to the field list, so the note is readable.
+  const shown = (p) => {
+    if (!p?.Content) return p
+    let html = ''
+    try { html = new TextDecoder().decode(Uint8Array.from(atob(p.Content), (ch) => ch.charCodeAt(0))) } catch { html = '(niet te lezen)' }
+    return { ...p, Content: `<base64, ${p.Content.length} tekens> ${html}` }
+  }
   const log = (c.sfLog ?? []).map((l) => `
-    <li><strong>${l.dry_run ? 'DRY-RUN ' : ''}${esc(l.op)} ${esc(l.sobject)}</strong> <span class="src">${esc(l.record_id ?? '')}</span>
-      <pre class="payload">${esc(JSON.stringify(l.payload, null, 2))}</pre></li>`).join('')
+    <div class="sf-entry"><div><strong>${l.dry_run ? 'DRY-RUN ' : ''}${esc(l.op)} ${esc(l.sobject)}</strong> <span class="muted tui-num">${esc(l.record_id ?? '')}</span></div>
+      <pre class="payload">${esc(JSON.stringify(shown(l.payload), null, 2))}</pre></div>`).join('')
   app.innerHTML = `
     <div class="head">
       <div><h1>${esc(c.who)}</h1><div class="meta">${statusHtml(c)}<span>${esc(when(c.startedAt))}</span><span>${esc(c.direction)}</span><span class="tui-num">${esc(c.clientRef)}</span></div></div>
       <div class="actions"><a class="btn-outline" href="#/">Terug</a>${c.retry ? ` <button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : ''}</div>
     </div>
-    ${c.error ? `<div class="alert-destructive" data-component="fout"><h2>Fout</h2><section>${esc(c.error)}</section></div>` : ''}
+    ${c.error ? `<section class="card" data-component="fout"><header><h2>Fout</h2></header><section><span class="tui-status" data-state="mislukt">${esc(c.error)}</span></section></section>` : ''}
     <div class="grid">
       <div class="stack">
         <section class="card" data-component="samenvatting"><header><h2>Samenvatting</h2></header><section><pre class="payload">${esc(c.summary ?? 'Nog geen samenvatting.')}</pre></section></section>
-        <section class="card" data-component="salesforce"><header><h2>Salesforce ${c.write?.dryRun ? '(dry-run: niets geschreven)' : ''}</h2></header><section>${log ? `<ul class="points">${log}</ul>` : '<p class="muted">Nog niets.</p>'}${c.write?.followupsNote ? `<p class="muted">Openstaande taken: ${esc(c.write.followupsNote)}</p>` : ''}</section></section>
+        <section class="card" data-component="salesforce"><header><h2>Salesforce ${c.write?.dryRun ? '(dry-run: niets geschreven)' : ''}</h2></header><section>${log || '<p class="muted">Nog niets.</p>'}${c.write?.followupsNote ? `<p class="muted">Openstaande taken: ${esc(c.write.followupsNote)}</p>` : ''}</section></section>
       </div>
       <div class="stack">
         <section class="card" data-component="actiepunten"><header><h2>Actiepunten</h2></header><section>${actions ? `<ul class="points">${actions}</ul>` : '<p class="muted">Geen.</p>'}</section></section>
@@ -113,7 +120,7 @@ async function render() {
     if (m) await detail(decodeURIComponent(m[1]))
     else await list()
   } catch (e) {
-    app.innerHTML = `<div class="alert-destructive"><h2>Laden mislukt</h2><section>${esc(e.message)}</section></div>`
+    app.innerHTML = `<section class="card"><header><h2>Laden mislukt</h2></header><section><span class="tui-status" data-state="mislukt">${esc(e.message)}</span></section></section>`
   }
 }
 

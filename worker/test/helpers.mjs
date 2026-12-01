@@ -89,7 +89,7 @@ function outbound(mocks) {
   }
 }
 
-export async function start({ bindings = {}, mocks = createMocks() } = {}) {
+export async function start({ bindings = {}, mocks = createMocks(), assets = null } = {}) {
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [{
     name: 'callbridge-worker',
@@ -99,7 +99,7 @@ export async function start({ bindings = {}, mocks = createMocks() } = {}) {
     compatibilityDate: '2026-11-01',
     d1Databases: ['DB'],
     r2Buckets: ['AUDIO'],
-    serviceBindings: { ASSETS: () => new Response('<!doctype html><title>CallBridge</title>', { headers: { 'content-type': 'text/html' } }) },
+    serviceBindings: { ASSETS: assets ?? (() => new Response('<!doctype html><title>CallBridge</title>', { headers: { 'content-type': 'text/html' } })) },
     outboundService: outbound(mocks),
     bindings: {
       DEV_SKIP_ACCESS: 'true',
