@@ -1,0 +1,96 @@
+// CallBridge-Worker: takes over the role of the DSH cockpit for CallBridge (v3 line). Contract: docs/worker-contract.md.
+//
+// Routes:
+//   /api/callbridge/v1/*  and  /cockpit/api/callbridge/v1/*   the app (calls.js); the second prefix keeps the app's path
+//   /api/*                                                    the status page, behind Access for Kiran (requireUser)
+//   everything else                                           the static status page (public/), behind Access as well
+// Cron (every minute): tick() moves every open call one round further (pipeline.js).
+
+import { makePairCode, pairedCount, requireUser, revokeAll } from './access.js'
+import { callView, getCall, retryCall, statusOf, v1, VERSION } from './calls.js'
+import { receiveFlag } from './flag.js'
+import { tick } from './pipeline.js'
+import { dryRun, readsOn } from './salesforce.js'
+import { HttpError, isClientRef, json, parseJson } from './util.js'
+
+const V1 = /^\/(?:cockpit\/)?api\/callbridge\/v1\/(.*)$/
+
+function listItem(row) {
+  const view = callView(row)
+  const contact = parseJson(row.contact)
+  return {
+    clientRef: row.client_ref,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    startedAt: row.started_at,
+    phone: row.phone,
+    direction: row.direction,
+    who: contact?.name || contact?.id || row.phone || 'onbekend',
+    status: view.status,
+    step: view.step,
+    error: row.status === 'failed' ? row.error : null,
+    retry: view.retry,
+    attempts: row.attempts,
+    duplicateOf: row.duplicate_of,
+  }
+}
+
+async function api(request, env, ctx, path) {
+  await requireUser(request, env)
+  const method = request.method
+  if (path === 'overview' && method === 'GET') {
+    const rows = (await env.DB.prepare('SELECT * FROM calls ORDER BY created_at DESC LIMIT 100').all()).results ?? []
+    return json(200, { version: VERSION, switch: env.CALLBRIDGE_SWITCH === 'live' ? 'live' : 'off', dryRun: dryRun(env), reads: readsOn(env), paired: await pairedCount(env), calls: rows.map(listItem) })
+  }
+  const m = /^calls\/([^/]+)(\/retry)?$/.exec(path)
+  if (m && isClientRef(m[1])) {
+    if (m[2] && method === 'POST') {
+      const res = await retryCall(env, ctx, m[1])
+      const body = await res.json()
+      return body.ok ? json(200, { ok: true }) : json(res.status, { error: body.error })
+    }
+    if (!m[2] && method === 'GET') {
+      const row = await getCall(env, m[1])
+      if (!row) throw new HttpError(404, 'Dit gesprek bestaat niet.', 'not_found')
+      const log = (await env.DB.prepare('SELECT seq, at, op, sobject, record_id, payload, dry_run FROM sf_log WHERE client_ref = ? ORDER BY seq').bind(m[1]).all()).results ?? []
+      return json(200, {
+        ...listItem(row),
+        contact: parseJson(row.contact),
+        via: row.via,
+        summary: row.summary,
+        actions: parseJson(row.actions, []),
+        followUpDate: row.follow_up_date,
+        write: parseJson(row.write, {}),
+        sfLog: log.map((l) => ({ ...l, payload: parseJson(l.payload) })),
+        view: statusOf(row),
+      })
+    }
+  }
+  if (path === 'pair-code' && method === 'POST') return json(200, await makePairCode(env))
+  if (path === 'revoke' && method === 'POST') {
+    await revokeAll(env)
+    return json(200, { ok: true })
+  }
+  if (path === 'flag' && method === 'POST') return json(200, await receiveFlag(env, request))
+  throw new HttpError(404, 'Onbekende route.', 'not_found')
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url)
+    try {
+      const v = V1.exec(url.pathname)
+      if (v) return await v1(request, env, ctx, v[1].split('/').filter(Boolean), url)
+      if (url.pathname.startsWith('/api/')) return await api(request, env, ctx, url.pathname.slice(5))
+      await requireUser(request, env)
+      return env.ASSETS.fetch(request)
+    } catch (e) {
+      if (e instanceof HttpError) return json(e.status, { error: { code: e.code, message: e.message } })
+      console.error(`unhandled: ${e?.stack ?? e}`)
+      return json(500, { error: { code: 'error', message: 'Er ging iets mis op de server.' } })
+    }
+  },
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(tick(env))
+  },
+}

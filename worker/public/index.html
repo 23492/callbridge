@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CallBridge</title>
+  <script>
+    // Donker volgt de systeeminstelling (Basecoat: klasse 'dark' op <html>).
+    const dm = matchMedia('(prefers-color-scheme: dark)')
+    const setDark = () => document.documentElement.classList.toggle('dark', dm.matches)
+    setDark()
+    dm.addEventListener('change', setDark)
+  </script>
+  <!-- Layout en componenten uit tooling-ui; /v1/ is altijd de nieuwste 1.x. Geen eigen kopie. -->
+  <link rel="stylesheet" href="https://ui.knoppsmart.com/v1/basecoat-mira.min.css">
+  <link rel="stylesheet" href="https://ui.knoppsmart.com/v1/tooling.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="shell">
+    <nav class="side" aria-label="Hoofdmenu">
+      <div class="brand">CallBridge</div>
+      <a href="#/" aria-current="page">Gesprekken</a>
+      <div class="foot"><span data-ui-version></span></div>
+    </nav>
+    <main id="app"><p class="muted">Laden...</p></main>
+  </div>
+  <script src="/app.js" type="module"></script>
+  <script type="module">
+    import { mountFlag } from 'https://ui.knoppsmart.com/v1/flag.js'
+    import { showVersion } from 'https://ui.knoppsmart.com/v1/ui-version.js'
+    showVersion(document.querySelector('[data-ui-version]'), { major: 1 })
+    mountFlag({ tool: 'callbridge-worker' })
+  </script>
+</body>
+</html>

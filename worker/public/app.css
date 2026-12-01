@@ -1,0 +1,4 @@
+/* Alleen wat tooling.css niet heeft: de tabel scrollt op een smal scherm en de dry-run-payload breekt af. */
+.calls-wrap { overflow-x: auto; }
+pre.payload { white-space: pre-wrap; word-break: break-word; font-size: var(--tui-text-sm, 12px); margin: 0; }
+td .tui-status { white-space: nowrap; }
