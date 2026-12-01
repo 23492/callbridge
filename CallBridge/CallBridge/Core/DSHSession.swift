@@ -28,6 +28,19 @@ enum LegacyRetryDecision: Equatable {
 
 /// Held on the first retry of an old local call whose ledger state is ambiguous.
 let legacyRetryCheckMessage = "Dit gesprek liep via de oude lokale verwerking en kan al in Salesforce staan. Kijk eerst in Salesforce; staat het er niet, kies dan nog een keer Opnieuw proberen."
+/// The question before an old local call goes to the Worker. The ledger cannot rule out a Task
+/// in every case: an entry pruned after 30 days, or one in the other namespace (dry-run vs
+/// real), also answers "unknown". So Kiran confirms he checked Salesforce, every time.
+let legacyRetryConfirmTitle = "Staat dit gesprek al in Salesforce?"
+let legacyRetryConfirmText = "Dit gesprek liep via de oude lokale verwerking. Kijk eerst in Salesforce of de call er al staat. Kies alleen Versturen als hij er niet staat; anders komt hij er twee keer in."
+let legacyRetryConfirmButton = "Versturen"
+
+/// True when the retry must ask legacyRetryConfirmTitle first: whenever an old local call would
+/// go to the Worker. Already logged or held needs no question.
+func legacyRetryNeedsConfirmation(_ decision: LegacyRetryDecision) -> Bool {
+    decision == .sendToWorker
+}
+
 /// Held while the local backend does not answer: the ledger cannot be checked.
 let legacyRetryBackendDownMessage = "De lokale backend antwoordt niet, dus niet te controleren of dit gesprek al in Salesforce staat. Probeer het later opnieuw."
 

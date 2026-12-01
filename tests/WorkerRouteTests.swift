@@ -94,6 +94,14 @@ check(legacyRetryDecision(ledgerStage: "failed", step: "transcribing", taskID: n
 check(legacyRetryDecision(ledgerStage: nil, step: nil, taskID: nil, alreadyHeld: true) == .hold(legacyRetryBackendDownMessage), "backend not answering -> held, even after a confirmation")
 check(canTransition(from: .failed, to: .done), "an already-logged old call may move from failed to done")
 
+// Before an old local call goes to the Worker, Kiran confirms he checked Salesforce: the ledger
+// says "unknown" also for an entry pruned after 30 days or kept in the dry-run namespace.
+check(legacyRetryNeedsConfirmation(legacyRetryDecision(ledgerStage: "unknown", step: nil, taskID: nil, alreadyHeld: false)), "ledger unknown on the first retry -> ask first")
+check(legacyRetryNeedsConfirmation(legacyRetryDecision(ledgerStage: "failed", step: "transcribing", taskID: nil, alreadyHeld: true)), "send after the check message -> ask too")
+check(!legacyRetryNeedsConfirmation(.alreadyLogged(taskID: "00T000000000001AAA")), "already logged -> no question, nothing is sent")
+check(!legacyRetryNeedsConfirmation(.hold(legacyRetryCheckMessage)), "held -> no question, nothing is sent")
+check(legacyRetryConfirmText.contains("Salesforce") && legacyRetryConfirmButton == "Versturen", "the question names Salesforce and the send button")
+
 // Held sessions are never pruned: they stay with their recording until Kiran deletes them.
 let week: TimeInterval = 7 * 24 * 3600
 var held = localCall(.failed)

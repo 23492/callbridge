@@ -1396,6 +1396,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         rebuildMenu()
     }
 
+    /// Asks Kiran whether he checked Salesforce before an old local call goes to the Worker.
+    /// True only for "Versturen". Main thread; the app is an agent, so it comes to the front.
+    private func confirmLegacyRetry() -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = legacyRetryConfirmTitle
+        alert.informativeText = legacyRetryConfirmText
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Annuleren")
+        alert.addButton(withTitle: legacyRetryConfirmButton)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     /// "Opnieuw proberen" on a failed local call of an older build. The local pipeline is gone,
     /// so it can only go to the Worker, but the old pipeline may have written its Task already.
     /// GET /sessions/{client_ref} asks the backend ledger first; legacyRetryDecision (Core)
@@ -1431,6 +1444,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
                     }
                     self.showNotification(title: "CallBridge", message: message)
                 case .sendToWorker:
+                    // Every old local call asks first: the ledger cannot rule out a Task in every case.
+                    if legacyRetryNeedsConfirmation(decision) && !self.confirmLegacyRetry() {
+                        self.updateSession(id) {
+                            $0.error = legacyRetryCheckMessage
+                            $0.heldForCheck = true
+                        }
+                        self.rebuildMenu()
+                        return
+                    }
                     self.updateSession(id) {
                         $0.error = nil
                         $0.heldForCheck = false
