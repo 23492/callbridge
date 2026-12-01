@@ -15,7 +15,7 @@ Bronnen, afgekort:
 |---|---|---|
 | Pad | Alle routes onder `/api/callbridge/v1/`. Het cockpitpad `/cockpit/api/callbridge/v1/` werkt ook, zodat de app alleen de host van `dshAPIBase` hoeft te wijzigen. | App `DSHProtocol.swift` (`dshAPIBase`, `dshRoutePath`) |
 | Envelope | `{ ok, data \| error { code, message }, at }`; `message` is een vaste Nederlandse zin die de app letterlijk toont. Testroutes voegen `test: true` toe. | Cockpit-doc "Routes"; App `CockpitEnvelope`, `classifyDSHResponse` |
-| Cloudflare Access | Staat voor de hele host. De Worker controleert het Access-token zelf (`Cf-Access-Jwt-Assertion`, RS256, audience, issuer, verloop). Op de app-routes geldt Kirans eigen login (de app stuurt `cf-access-token` uit `cloudflared`) of een optioneel Access service token (`CALLBRIDGE_ACCESS_CLIENT_ID`). Op de statuspagina alleen `ALLOWED_EMAIL`. | Cockpit-doc "Access"; App `DSHClient.perform`; patroon uit consultancy-tool `src/lib/access.js` |
+| Cloudflare Access | Staat voor de hele host. Weigert de Worker zelf het Access-token (`403`), dan draagt het antwoord `WWW-Authenticate: Cloudflare-Access realm="callbridge"`, zodat de app het leest als ontbrekende login (pauze "Log in bij DSH", opname blijft) en niet als een geweigerde opname (App `classifyDSHResponse` stap 3). De Worker controleert het Access-token zelf (`Cf-Access-Jwt-Assertion`, RS256, audience, issuer, verloop). Op de app-routes geldt Kirans eigen login (de app stuurt `cf-access-token` uit `cloudflared`) of een optioneel Access service token (`CALLBRIDGE_ACCESS_CLIENT_ID`). Op de statuspagina alleen `ALLOWED_EMAIL`. | Cockpit-doc "Access"; App `DSHClient.perform`; patroon uit consultancy-tool `src/lib/access.js` |
 | Client-token | Elke route behalve `POST pair` vraagt `Authorization: Bearer cbt_…`. De Worker bewaart alleen de sha256 (D1 `clients`) en vergelijkt in constante tijd. Het token opent geen statuspagina en geen `/api/*`-route. | Cockpit-doc "Access"; Cockpit-code `clients.js` |
 | Weigeren | `403 refused` bij een `?t=`-query, een `Origin`-header of een `Sec-Fetch-Site` anders dan `none`. Uitzondering: `GET test/echo` meldt een `Origin` in plaats van te weigeren. Cookies worden nooit gelezen. | Cockpit-code `service.js` (`refusedRequest`, `v1`) |
 | Onverwachte fout | `500` met envelope en code `server`; de app leest dat als "later opnieuw met dezelfde `client_ref`". **Afwijking**: de cockpit had hier geen vaste regel. | App `classifyDSHResponse` stap 6 |
@@ -54,7 +54,7 @@ Een bekende `client_ref` krijgt zijn record terug zonder dat de Worker het audio
 | `summarizing` | `summarizing` | Gemini samenvatting en actiepunten | transcribing |
 | `writing` | `writing` | Salesforce-stappen | logging |
 | `done` | `done` | gelogd, met `taskId` | done, opname mag naar de prullenbak |
-| `done` | `waiting_for_account` | geen account (en geen Lead): niets geschreven, `taskId: null` | awaitingAccount, opname blijft |
+| `done` | `waiting_for_account` | geen enkel Salesforce-record (alleen een nummer zonder match): niets geschreven, `taskId: null`. Op de statuspagina kan het gesprek met "Opnieuw verwerken" opnieuw door het contact zoeken en de write. | awaitingAccount, opname blijft |
 | `done` | `dry_run` | **Afwijking, alleen Worker**: alles doorlopen, Salesforce alleen gelogd. `taskId`, `noteId` en `actionTaskIds` blijven leeg, zodat de app de opname bewaart (`shouldTrashRecording` vraagt een `taskId`). | awaitingAccount, opname blijft |
 | `failed` | de mislukte stap | `error` (Nederlands), `retry: true` | failed |
 | `duplicate` | `duplicate` | zelfde opname als `duplicateOf` | done als er een `taskId` is |
@@ -66,7 +66,7 @@ Onder `test/`, met dezelfde toegang en client-token als de echte routes. Ze roep
 | Methode en pad | Antwoord |
 |---|---|
 | `GET test/health` | vorm van `health`, `switch` altijd `live` |
-| `GET test/echo` | `{ method, headers, hasOrigin, hasCookie, hasBearer, hasAccessToken }`; `authorization` als `Bearer ***` plus laatste 4 tekens, `cf-access-token` als `***` plus laatste 4, `cookie` als `***` |
+| `GET test/echo` | `{ method, headers, hasOrigin, hasCookie, hasBearer, hasAccessToken }`; gemaskeerd zoals de cockpit (`maskHeader`): `authorization` als schema plus `***` en de laatste 4 tekens; `cf-access-token`, `cf-access-jwt-assertion`, `cf-access-client-secret`, `proxy-authorization`, `x-api-key` en `x-auth-token` als `***` plus de laatste 4 (niets bij een waarde korter dan 8); `cookie` als `***` |
 | `POST test/calls` | contract van `POST calls` plus tekstveld `scenario`: `ok`, `waiting_for_account`, `failed`, `salesforce_503`, `duplicate`, `too_large`, `bad_type`, `not_found` |
 | `GET test/calls/<client_ref>` | de view, berekend uit de tijd sinds de upload (0-3 s uploading, 3-10 transcribing, 10-18 summarizing, 18-24 writing, daarna done met `00T_TEST…` en `069_TEST…`) |
 | `POST test/calls/<client_ref>/retry` | alleen bij `failed`; herstart de tijdlijn bij de mislukte stap |
@@ -85,7 +85,9 @@ In fase 1 staat dry-run vast aan (`SF_DRY_RUN` is alles behalve exact `false`): 
 
 Elke stap heeft een checkpoint in `calls.write`, dus een retry schrijft nooit dubbel. Een call-Task waarvan het antwoord verloren ging, wordt eerst opgezocht (Sales Call op dezelfde persoon of account sinds de poging) voor hij opnieuw wordt aangemaakt (Cockpit-code `findLostTask`).
 
-**Afwijkingen van de cockpit, bewust:** de actiepunten komen uit Gemini met de Python-prompt (niet uit de transcript-actions-job van de cockpit), de opvolgtaken zonder vaste onderwerpen gaan niet naar een Haiku-controle, en een Lead zonder account wordt wel geschreven (zoals Python, de cockpit liet hem wachten).
+**Afwijkingen van de cockpit, bewust:** de actiepunten komen uit Gemini met de Python-prompt (niet uit de transcript-actions-job van de cockpit), de opvolgtaken zonder vaste onderwerpen gaan niet naar een Haiku-controle, en een Contact of Lead zonder bekend account wordt geschreven met alleen `WhoId` (zoals Python `create_call_log`; de cockpit liet hem wachten). Met `SF_READS=off` neemt de Worker een gekozen Contact ongecontroleerd over en kent hij het account niet, dus de dry-run-Task heeft dan geen `WhatId`. Echt schrijven (`SF_DRY_RUN=false`) weigert met `SF_READS=off`, zodat er nooit een ongecontroleerd id naar Salesforce gaat.
+
+**Opnieuw verwerken (statuspagina, `POST /api/calls/<client_ref>/reprocess`, alleen achter Access voor Kiran).** Voor een gesprek op `done` met stap `waiting_for_account` of `dry_run`: het contact wordt opnieuw bepaald met de huidige instellingen (met reads aan gecontroleerd of op nummer gezocht; een al gecontroleerd contact wordt niet vervangen door een ongecontroleerde keuze), de write-checkpoints gaan leeg en de write loopt opnieuw met de huidige dry-run-instelling. Een gesprek dat echt geschreven is (`step: done`) weigert met `409`, dus een call wordt nooit twee keer gelogd. Een write die in dry-run begon en daarna live doorloopt, begint opnieuw, zodat nep-ids (`DRYRUN-…`) nooit naar Salesforce gaan. Het callbridge/v1-contract van de app verandert hierdoor niet: de app pollt het gesprek en krijgt na een echte write vanzelf `done` met `taskId`.
 
 **NNO.** In de app blijft NNO lokaal (`/log-nno` van de Python-backend); het callbridge/v1-contract heeft er geen route voor. De Worker heeft de payloads al (`nnoTaskPayload`, `callbackTaskPayload`, gelijk aan `create_nno_task` en `create_callback_task`), getest, maar zonder route.
 

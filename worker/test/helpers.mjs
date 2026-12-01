@@ -106,7 +106,8 @@ function outbound(mocks) {
 }
 
 export async function start({ bindings = {}, mocks = createMocks(), assets = null, persist = null } = {}) {
-  const mf = new Miniflare(convertV4MiniflareOptions({
+  const mf = new Miniflare({
+    ...convertV4MiniflareOptions({
     workers: [{
     name: 'callbridge-worker',
     // index.js first: it is the entry module. Every file in src/ is listed, since Miniflare 5 does not follow imports.
@@ -115,8 +116,6 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
     compatibilityDate: '2026-11-01',
     d1Databases: ['DB'],
     r2Buckets: ['AUDIO'],
-    // persist: a directory, so a test can stop the Worker and start it again with other vars on the same D1 and R2.
-    ...(persist ? { d1Persist: `${persist}/d1`, r2Persist: `${persist}/r2` } : {}),
     serviceBindings: { ASSETS: assets ?? (() => new Response('<!doctype html><title>CallBridge</title>', { headers: { 'content-type': 'text/html' } })) },
     outboundService: outbound(mocks),
     bindings: {
@@ -131,7 +130,11 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
       ...bindings,
     },
     }],
-  }))
+  }),
+    // persist: a directory, so a test can stop the Worker and start it again with other vars on the same D1 and R2.
+    // Miniflare 5 has one shared option for this (resourcePersistencePath); v4's d1Persist/r2Persist are gone.
+    ...(persist ? { resourcePersistencePath: persist } : {}),
+  })
   const db = await mf.getD1Database('DB')
   const sql = readFileSync(`${root}migrations/0001_init.sql`, 'utf8').replace(/--.*$/gm, '')
   const applied = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'calls'").first()
