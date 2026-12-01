@@ -5,6 +5,10 @@
   "scripts": {
     "dev": "wrangler dev",
     "db:migrate:local": "wrangler d1 migrations apply callbridge --local",
-    "test": "vitest run"
+    "test": "python3 -I scripts/gen-prompts.py --check && node --test --test-concurrency=1 'test/*.test.mjs'",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
   }
 }
