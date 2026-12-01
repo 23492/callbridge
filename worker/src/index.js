@@ -7,7 +7,7 @@
 // Cron (every minute): tick() moves every open call one round further (pipeline.js).
 
 import { makePairCode, pairedCount, requireUser, revokeAll } from './access.js'
-import { callView, getCall, retryCall, statusOf, v1, VERSION } from './calls.js'
+import { callView, fail, getCall, retryCall, statusOf, v1, VERSION } from './calls.js'
 import { receiveFlag } from './flag.js'
 import { tick } from './pipeline.js'
 import { dryRun, readsOn } from './salesforce.js'
@@ -80,7 +80,15 @@ export default {
     const url = new URL(request.url)
     try {
       const v = V1.exec(url.pathname)
-      if (v) return await v1(request, env, ctx, v[1].split('/').filter(Boolean), url)
+      if (v) {
+        try {
+          return await v1(request, env, ctx, v[1].split('/').filter(Boolean), url)
+        } catch (e) {
+          // Always the envelope on the app routes: CallBridge reads a 5xx envelope as "try again later, same client_ref".
+          console.error(`v1 unhandled: ${e?.stack ?? e}`)
+          return fail(500, 'server', 'De server kon dit verzoek nu niet afhandelen. CallBridge probeert het later opnieuw.')
+        }
+      }
       if (url.pathname.startsWith('/api/')) return await api(request, env, ctx, url.pathname.slice(5))
       await requireUser(request, env)
       return env.ASSETS.fetch(request)
