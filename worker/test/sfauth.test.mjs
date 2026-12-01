@@ -111,3 +111,21 @@ test('dry-run with the real token exchange: logins and reads, never a write', as
     await t.mf.dispose()
   }
 })
+
+test('GET /api/salesforce-check: the user id with a good login, the login message with a revoked one', async () => {
+  const mocks = createMocks()
+  const t = await start({ mocks, bindings: SF_BINDINGS })
+  try {
+    const ok = await t.fetch('/api/salesforce-check')
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { ok: true, userId: '005000000000001AAA' })
+    assert.equal(t.mocks.calls.filter((c) => c.method !== 'GET' && !c.url.endsWith('/services/oauth2/token')).length, 0, 'read-only')
+    mocks.tokenError = 'invalid_grant'
+    mocks.sf.rejectTokens.add('AT-1')
+    const revoked = await t.fetch('/api/salesforce-check')
+    assert.equal(revoked.status, 503)
+    assert.match((await revoked.json()).error.message, /Kiran moet opnieuw inloggen/)
+  } finally {
+    await t.mf.dispose()
+  }
+})

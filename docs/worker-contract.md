@@ -82,6 +82,7 @@ Besluit van Kiran op 2026-12-01: de Worker schrijft zelf naar Salesforce, met ee
 | Cache | Per isolate, tot `SF_TOKEN_TTL_SECONDS` (standaard 1800 s; Salesforce geeft geen verlooptijd mee) en zolang het refresh token gelijk is. Hooguit één inruil tegelijk. | `accessToken` |
 | 401 van de API | Eén keer een nieuw access token, dan dezelfde aanroep nog één keer. Weer 401: niet-tijdelijke fout. Een 401 betekent dat Salesforce niets uitvoerde, dus de herhaling schrijft niet dubbel. | `createSalesforce` `call` |
 | `invalid_grant` | Het refresh token is ingetrokken of verlopen. Niet-tijdelijk; de statuspagina toont bovenaan "De Salesforce-login van de Worker is ingetrokken of verlopen. Kiran moet opnieuw inloggen: voer worker/scripts/sf-login-worker.sh uit, dat zet een nieuw SF_REFRESH_TOKEN." (D1 `state`, sleutel `sf_auth_error`), tot een volgende inruil slaagt. Een upload krijgt `503 salesforce` met dezelfde zin (de app probeert later opnieuw en bewaart de opname); een gesprek in de write-stap wordt `failed` bij `writing` met retry. | `exchange`, `authProblem`, `index.js` `/api/overview` |
+| Controle | `GET /api/salesforce-check` (statuspagina-API, achter Access voor Kiran): alleen-lezen `chatter/users/me`; `200 { ok, userId }` of `503` met de foutzin. Voor na het zetten van `SF_REFRESH_TOKEN`. | `index.js` |
 | Andere fouten | 5xx, 429 of geen verbinding op het token-endpoint: tijdelijk (volgende tik). Een andere 4xx: niet-tijdelijk met de foutcode van Salesforce, nooit met het token. | `exchange` |
 
 ## Wat de Worker in Salesforce zou schrijven

@@ -10,7 +10,7 @@ import { makePairCode, pairedCount, requireUser, revokeAll } from './access.js'
 import { callView, fail, getCall, reprocessable, reprocessCall, retryCall, statusOf, v1, VERSION } from './calls.js'
 import { receiveFlag } from './flag.js'
 import { tick } from './pipeline.js'
-import { authProblem, dryRun, readsOn } from './salesforce.js'
+import { authProblem, createSalesforce, dryRun, readsOn, SalesforceError } from './salesforce.js'
 import { HttpError, isClientRef, json, parseJson } from './util.js'
 
 const V1 = /^\/(?:cockpit\/)?api\/callbridge\/v1\/(.*)$/
@@ -70,6 +70,16 @@ async function api(request, env, ctx, path) {
         sfLog: log.map((l) => ({ ...l, payload: parseJson(l.payload) })),
         view: statusOf(row),
       })
+    }
+  }
+  // A read-only check of the Salesforce login (after sf-login-worker.sh): who the Worker is in Salesforce.
+  if (path === 'salesforce-check' && method === 'GET') {
+    try {
+      const id = await createSalesforce(env).userId()
+      return json(200, { ok: true, userId: id })
+    } catch (e) {
+      if (e instanceof SalesforceError) return json(503, { error: { code: e.code ?? 'salesforce', message: e.message } })
+      throw e
     }
   }
   if (path === 'pair-code' && method === 'POST') return json(200, await makePairCode(env))
