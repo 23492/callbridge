@@ -53,13 +53,14 @@ check(!accessKeyPaused(clientId: "id", clientSecret: "a", refusal: refused, now:
 check(accessRecheckInterval == 300, "recheck interval is 5 minutes")
 check(accessKeyPaused(clientId: "id", clientSecret: nil, refusal: refused, now: t0.addingTimeInterval(9999)), "half a token stays paused, whatever the time")
 
-// 404 while polling: re-upload, except when the server was already writing to Salesforce.
+// 404 while polling: only a session not yet sent on is re-uploaded; later stages may already
+// have a Task in Salesforce (old cockpit sessions), so they wait for a check.
+check(actionAfterNotFound(stage: .uploading) == .reupload, "404 in uploading -> re-upload (nothing can be written yet)")
 check(actionAfterNotFound(stage: .logging) == .holdForCheck, "404 in logging -> hold for a check, never a second Task")
-check(actionAfterNotFound(stage: .transcribing) == .reupload, "404 in transcribing -> re-upload")
-check(actionAfterNotFound(stage: .uploading) == .reupload, "404 in uploading -> re-upload")
-check(actionAfterNotFound(stage: .awaitingAccount) == .reupload, "404 while waiting for an account -> re-upload (nothing was written)")
-check(notFoundWhileLoggingMessage.contains("Salesforce") && notFoundWhileLoggingMessage.contains("Opnieuw proberen"), "the held session tells Kiran to check Salesforce first")
-check(canTransition(from: .logging, to: .failed), "logging -> failed is allowed for the hold")
+check(actionAfterNotFound(stage: .transcribing) == .holdForCheck, "404 in transcribing -> hold (the cockpit may have written after the last poll)")
+check(actionAfterNotFound(stage: .awaitingAccount) == .holdForCheck, "404 while waiting for an account -> hold (an account may have been linked in the cockpit)")
+check(notFoundHeldMessage.contains("Salesforce") && notFoundHeldMessage.contains("Opnieuw proberen"), "the held session tells Kiran to check Salesforce first")
+check(canTransition(from: .logging, to: .failed) && canTransition(from: .transcribing, to: .failed) && canTransition(from: .awaitingAccount, to: .failed), "every held stage may move to failed")
 
 // The toggle: a new key, so a Mac that switched the cockpit route off starts on the Worker route.
 check(dshEnabledDefaultsKey == "workerRouteEnabled", "toggle key is new")

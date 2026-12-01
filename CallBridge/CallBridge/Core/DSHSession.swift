@@ -62,23 +62,25 @@ func cockpitStepLabel(status: String, step: String?) -> String {
 enum NotFoundAction: Equatable {
     /// Upload again with the same client_ref: nothing can have reached Salesforce yet.
     case reupload
-    /// Stop and ask Kiran: the server was already writing to Salesforce for this session,
-    /// so a call Task may exist that the app never heard about. An automatic re-upload
-    /// could log the call a second time.
+    /// Stop and ask Kiran: the server may have written a call Task the app never heard
+    /// about. An automatic re-upload could log the call a second time.
     case holdForCheck
 }
 
-/// D-17b with one exception: a session in .logging (server status "writing") is never
-/// re-uploaded by itself. This matters after the switch from the cockpit to the Worker: the
-/// Worker does not know cockpit sessions and answers 404, and a cockpit session that was
-/// writing when the cockpit stopped on 29-11 may already have its Task. A manual "Opnieuw
-/// proberen" after Kiran checked Salesforce still re-uploads (DSHQueue.reupload).
+/// D-17b, narrowed in 3.0.1 so a call is never logged twice. The Worker keeps its own
+/// sessions in D1, so a 404 for an accepted session in practice means a session the DSH
+/// cockpit had accepted before it stopped on 29-11. The app only knows the cockpit's last
+/// answer it polled: the cockpit may have written the Task after that (in the seconds before
+/// it stopped, or after Kiran linked an account in Transcriberen). So only a session the
+/// server had not even sent on yet (.uploading) is re-uploaded by itself. Every later stage
+/// is held: the session fails with a message to check Salesforce first, and Kiran's manual
+/// "Opnieuw proberen" then re-uploads it (DSHQueue.reupload).
 func actionAfterNotFound(stage: SessionStage) -> NotFoundAction {
-    stage == .logging ? .holdForCheck : .reupload
+    stage == .uploading ? .reupload : .holdForCheck
 }
 
 /// Shown for .holdForCheck; the recording stays.
-let notFoundWhileLoggingMessage = "De server kent dit gesprek niet meer terwijl het al naar Salesforce ging. Kijk in Salesforce of de call er al staat; zo niet, kies Opnieuw proberen."
+let notFoundHeldMessage = "De server kent dit gesprek niet (meer); het kan al in Salesforce staan. Kijk eerst in Salesforce of de call er al is; zo niet, kies Opnieuw proberen."
 
 // MARK: - DSH Poll Interval
 

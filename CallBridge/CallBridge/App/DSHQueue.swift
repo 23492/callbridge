@@ -671,11 +671,11 @@ final class DSHQueue {
                 fail(id, message: "Dubbele opname niet gevonden op de CallBridge-server")
                 return
             }
-            // A session the server was already writing to Salesforce is never re-uploaded by
-            // itself: a Task may exist (actionAfterNotFound in Core/DSHSession.swift).
+            // Only a session that had not been sent on yet is re-uploaded by itself; any later
+            // stage may already have its Task (actionAfterNotFound in Core/DSHSession.swift).
             if actionAfterNotFound(stage: current.stage) == .holdForCheck {
-                debugLog("DSHQueue: poll \(id) -> notFound while logging, held for a check")
-                fail(id, message: notFoundWhileLoggingMessage)
+                debugLog("DSHQueue: poll \(id) -> notFound in \(current.stage.rawValue), held for a check")
+                fail(id, message: notFoundHeldMessage)
                 return
             }
             // D-17b: the server lost the record; upload again with the same client_ref.
