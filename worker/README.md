@@ -17,8 +17,9 @@ Een kleine Cloudflare Worker die de rol van de DSH-cockpit overneemt voor CallBr
 | `public/` | de statuspagina (tooling-ui van `ui.knoppsmart.com/v1/`, geen build) |
 | `migrations/` | D1-schema (`0002_state.sql`: de melding over de Salesforce-login) |
 | `scripts/deploy-worker.sh` | deploy naar `callbridge.knoppsmart.com` (zie hieronder) |
-| `scripts/sf-login-worker.sh` | eigen Salesforce-login voor de Worker, refresh token naar het secret |
-| `scripts/test-scripts.sh` | test beide scripts met nagebootste `sf`, `wrangler` en `curl` |
+| `scripts/sf-login-worker.sh`, `scripts/sf_login_worker.py` | eigen Salesforce-login voor de Worker via een gekopieerd redirect-adres, refresh token naar het secret |
+| `scripts/put-secrets.sh` | de overige secrets: Kiran plakt alleen de waarde, verborgen |
+| `scripts/test-scripts.sh`, `scripts/test_sf_login.py` | test de scripts tegen nagebootste Salesforce, `wrangler` en `curl` |
 
 ## Lokaal
 
@@ -51,9 +52,12 @@ Secrets (nooit in een bestand of in git, altijd via stdin): `ASSEMBLYAI_API_KEY`
 
 De volledige volgorde met wie wat doet staat in het fase-2-rapport. Kort:
 
-1. Een agent maakt via de Cloudflare-MCP de Access-applicatie voor `callbridge.knoppsmart.com` (alleen Kirans e-mail; optioneel een service token voor CallBridge) en noteert de AUD-tag. Dat zit bewust niet in het script.
+1. Een agent maakt via de Cloudflare-MCP de Access-applicatie voor `callbridge.knoppsmart.com` (alleen Kirans e-mail) en noteert de AUD-tag. Dat zit bewust niet in het script.
 2. `npx wrangler login` (OAuth). De scripts negeren `CLOUDFLARE_API_TOKEN`.
-3. `ACCESS_AUD=<aud-tag> scripts/deploy-worker.sh`: D1 en R2 aanmaken of hergebruiken, `database_id` en AUD in `wrangler.toml` zetten, migraties, deploy met ontvangen uit, dry-run aan en lezen aan, controle dat de host niet open staat. Commit daarna de ingevulde `wrangler.toml` (geen geheimen).
-4. Secrets: `printf '%s' "$KEY" | npx wrangler secret put ASSEMBLYAI_API_KEY` (idem `GEMINI_API_KEY`, `FLAG_WEBHOOK_URL`), en `scripts/sf-login-worker.sh` voor `SF_REFRESH_TOKEN` (Kiran logt in de browser in).
+3. `ACCESS_AUD=<aud-tag> npm run deploy` (dat is `scripts/deploy-worker.sh`): D1 en R2 aanmaken of hergebruiken, `database_id` en AUD in `wrangler.toml`, migraties, deploy met ontvangen uit, dry-run aan en lezen aan, en controle dat Cloudflare Access voor de host staat (een 302 naar `cloudflareaccess.com`; de eigen 403 van de Worker telt niet). Commit daarna de ingevulde `wrangler.toml` (geen geheimen).
+4. `scripts/put-secrets.sh` in een terminal: Kiran plakt per vraag alleen de waarde (verborgen invoer) voor `ASSEMBLYAI_API_KEY`, `GEMINI_API_KEY` en `FLAG_WEBHOOK_URL`.
+5. `scripts/sf-login-worker.sh`: het script toont een login-URL, Kiran logt in op welk apparaat dan ook en kopieert daarna het adres uit de tab (`http://localhost:1717/OauthRedirect?...`, die pagina laadt niet en dat hoort zo); een agent geeft dat adres als één regel aan het script (bijvoorbeeld via een fifo). Het script controleert de gebruiker en zet `SF_REFRESH_TOKEN` zonder het te tonen.
+
+Ontvangen aanzetten of echt naar Salesforce schrijven gaat alleen bewust: `CALLBRIDGE_SWITCH = "live"` in `wrangler.toml` plus `npm run deploy -- --allow-receive`, en voor echt schrijven daarnaast `SF_DRY_RUN = "false"` plus `--allow-live-writes`. Zonder die vlag weigert het script. `npx wrangler deploy` rechtstreeks gaat om deze controles heen; gebruik het niet.
 
 Ingetrokken Salesforce-login: de statuspagina zegt het bovenaan; voer `scripts/sf-login-worker.sh` opnieuw uit.

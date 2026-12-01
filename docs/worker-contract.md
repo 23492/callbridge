@@ -77,7 +77,7 @@ Besluit van Kiran op 2026-12-01: de Worker schrijft zelf naar Salesforce, met ee
 
 | Onderdeel | Gedrag | Bron |
 |---|---|---|
-| Secret | `SF_REFRESH_TOKEN`, alleen gezet door `worker/scripts/sf-login-worker.sh` (eigen login met alias `callbridge-worker` in een tijdelijke HOME, via stdin naar `wrangler secret put`, nooit getoond). | `src/salesforce.js` `exchange` |
+| Secret | `SF_REFRESH_TOKEN`, alleen gezet door `worker/scripts/sf-login-worker.sh`: dezelfde OAuth-webflow als de sf CLI (client `PlatformCLI`, redirect `http://localhost:1717/OauthRedirect`, PKCE S256, geen secret), maar Kiran kopieert het redirect-adres uit zijn browsertab en het script ruilt de code zelf in. Elke login is een eigen grant, los van Kirans eigen CLI-login. Het script controleert de gebruiker en zet het token via stdin, nooit getoond. De device flow kan niet: gemeten op 2026-12-01 antwoordt Salesforce `device flow is not enabled for the app` voor PlatformCLI. | `src/salesforce.js` `exchange`, `scripts/sf_login_worker.py` |
 | Token-endpoint | `POST <SF_LOGIN_URL of SF_INSTANCE_URL>/services/oauth2/token`, form-encoded `grant_type=refresh_token`, `client_id=PlatformCLI`, `refresh_token`. API-aanroepen gaan naar de `instance_url` uit het antwoord. | `exchange` |
 | Cache | Per isolate, tot `SF_TOKEN_TTL_SECONDS` (standaard 1800 s; Salesforce geeft geen verlooptijd mee) en zolang het refresh token gelijk is. Hooguit één inruil tegelijk. | `accessToken` |
 | 401 van de API | Eén keer een nieuw access token, dan dezelfde aanroep nog één keer. Weer 401: niet-tijdelijke fout. Een 401 betekent dat Salesforce niets uitvoerde, dus de herhaling schrijft niet dubbel. | `createSalesforce` `call` |

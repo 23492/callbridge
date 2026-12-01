@@ -141,3 +141,32 @@ test('4: an Access refusal on the app routes carries WWW-Authenticate: Cloudflar
     await u.mf.dispose()
   }
 })
+
+// A write that began in dry-run and is retried after the switch to live starts over: no DRYRUN id may reach Salesforce.
+test('dry-run to live: a half-done dry-run write retried live starts over with real ids', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cbw-'))
+  const mocks = createMocks()
+  let t = await start({ persist: dir, mocks, bindings: SF_BINDINGS })
+  try {
+    const token = await pairClient(t)
+    await upload(t, token, FIELDS)
+    assert.equal((await cronUntilSettled(t, token, REF)).step, 'dry_run')
+    // As if the dry-run write had stopped after the note: failed at writing, with fake ids in the checkpoints.
+    await t.db.prepare("UPDATE calls SET status = 'failed', failed_step = 'writing', error = 'x', write = ? WHERE client_ref = ?")
+      .bind(JSON.stringify({ dryRun: true, taskId: 'DRYRUN-Task-0001', noteId: 'DRYRUN-ContentNote-0002' }), REF)
+      .run()
+    await t.mf.dispose()
+
+    mocks.sfWritesOk = true
+    t = await start({ persist: dir, mocks, bindings: { ...SF_BINDINGS, SF_DRY_RUN: 'false' } })
+    assert.equal((await t.fetch(`/api/callbridge/v1/calls/${REF}/retry`, { method: 'POST', headers: auth(token) })).status, 200)
+    const view = await cronUntilSettled(t, token, REF)
+    assert.deepEqual([view.status, view.step], ['done', 'done'])
+    const writes = mocks.calls.filter((c) => c.host === 'welisa.my.salesforce.com' && c.url.includes('/sobjects/'))
+    assert.deepEqual(writes.map((c) => `${c.method} ${c.url.split('/sobjects/')[1].split('/')[0]}`), ['POST Task', 'POST ContentNote', 'POST ContentDocumentLink', 'PATCH Task', 'POST Task'])
+    assert.equal(writes.some((c) => String(c.body).includes('DRYRUN')), false, 'no fake id reached Salesforce')
+  } finally {
+    await t.mf.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
