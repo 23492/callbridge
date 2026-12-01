@@ -28,7 +28,11 @@ export function createMocks() {
       { description: 'Follow-up call', due_date: '2027-01-08', is_follow_up_call: true },
     ],
     gemini503: 0,
+    sfWritesOk: false, // true: Salesforce accepts writes and answers with ids (live-write tests)
+    sfFailNote: 0, // the next N ContentNote creates answer 503
+    sfSeq: 0,
     sf: {
+      phoneHit: null, // a Contact row the SOSL phone search returns
       contact: { Id: '003000000000001AAA', Name: 'Jan Jansen', AccountId: '001000000000001AAA', Account: { Name: 'Acme BV' } },
       overdue: [
         { Id: '00T000000000009AAA', Subject: 'Call back' },
@@ -81,15 +85,27 @@ function outbound(mocks) {
         return jsonRes(200, { records: [] })
       }
       if (p.endsWith('/chatter/users/me')) return jsonRes(200, { id: '005000000000001AAA' })
-      if (p.endsWith('/search')) return jsonRes(200, { searchRecords: [] })
-      if (request.method === 'POST' || request.method === 'PATCH') return jsonRes(500, [{ errorCode: 'TEST', message: 'writes are not expected in tests' }])
+      if (p.endsWith('/search')) {
+        const q = url.searchParams.get('q')
+        return jsonRes(200, { searchRecords: mocks.sf.phoneHit && q.includes('RETURNING Contact(') ? [mocks.sf.phoneHit] : [] })
+      }
+      if (request.method === 'POST' || request.method === 'PATCH') {
+        if (!mocks.sfWritesOk) return jsonRes(500, [{ errorCode: 'TEST', message: 'writes are not expected in tests' }])
+        if (request.method === 'PATCH') return new Response(null, { status: 204 })
+        if (p.endsWith('/sobjects/ContentNote') && mocks.sfFailNote > 0) {
+          mocks.sfFailNote--
+          return jsonRes(503, [{ errorCode: 'SERVER_UNAVAILABLE', message: 'try later' }])
+        }
+        const prefix = { Task: '00T', ContentNote: '069', ContentDocumentLink: '06A' }[p.split('/').pop()] ?? '000'
+        return jsonRes(201, { id: `${prefix}9${String(++mocks.sfSeq).padStart(14, '0')}`, success: true })
+      }
     }
     if (url.host === 'flag.example.test') return jsonRes(200, { ok: true })
     throw new Error(`unexpected outbound fetch to ${url.host}${url.pathname}`)
   }
 }
 
-export async function start({ bindings = {}, mocks = createMocks(), assets = null } = {}) {
+export async function start({ bindings = {}, mocks = createMocks(), assets = null, persist = null } = {}) {
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [{
     name: 'callbridge-worker',
@@ -99,6 +115,8 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
     compatibilityDate: '2026-11-01',
     d1Databases: ['DB'],
     r2Buckets: ['AUDIO'],
+    // persist: a directory, so a test can stop the Worker and start it again with other vars on the same D1 and R2.
+    ...(persist ? { d1Persist: `${persist}/d1`, r2Persist: `${persist}/r2` } : {}),
     serviceBindings: { ASSETS: assets ?? (() => new Response('<!doctype html><title>CallBridge</title>', { headers: { 'content-type': 'text/html' } })) },
     outboundService: outbound(mocks),
     bindings: {
@@ -116,7 +134,8 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
   }))
   const db = await mf.getD1Database('DB')
   const sql = readFileSync(`${root}migrations/0001_init.sql`, 'utf8').replace(/--.*$/gm, '')
-  for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run()
+  const applied = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'calls'").first()
+  if (!applied) for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run()
   const base = 'http://callbridge.test'
   const fetchW = (path, init) => mf.dispatchFetch(base + path, init)
   return { mf, db, mocks, fetch: fetchW, base }

@@ -41,7 +41,7 @@ async function list() {
       <td><a href="#/call/${esc(c.clientRef)}">${esc(c.who)}</a><div class="sub">${esc(c.direction)}${c.phone ? ' · ' + esc(c.phone) : ''}</div></td>
       <td>${statusHtml(c)}</td>
       <td>${c.error ? esc(c.error) : c.duplicateOf ? 'Zelfde opname als ' + esc(c.duplicateOf.slice(0, 8)) : ''}</td>
-      <td>${c.retry ? `<button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : ''}</td>
+      <td>${c.retry ? `<button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : c.reprocess ? `<button class="btn-outline" data-reprocess="${esc(c.clientRef)}">Opnieuw verwerken</button>` : ''}</td>
     </tr>`).join('')
   app.innerHTML = `
     <div class="head">
@@ -99,7 +99,7 @@ async function detail(ref) {
   app.innerHTML = `
     <div class="head">
       <div><h1>${esc(c.who)}</h1><div class="meta">${statusHtml(c)}<span>${esc(when(c.startedAt))}</span><span>${esc(c.direction)}</span><span class="tui-num">${esc(c.clientRef)}</span></div></div>
-      <div class="actions"><a class="btn-outline" href="#/">Terug</a>${c.retry ? ` <button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : ''}</div>
+      <div class="actions"><a class="btn-outline" href="#/">Terug</a>${c.retry ? ` <button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : c.reprocess ? ` <button class="btn-outline" data-reprocess="${esc(c.clientRef)}">Opnieuw verwerken</button>` : ''}</div>
     </div>
     ${c.error ? `<section class="card" data-component="fout"><header><h2>Fout</h2></header><section><span class="tui-status" data-state="mislukt">${esc(c.error)}</span></section></section>` : ''}
     <div class="grid">
@@ -125,11 +125,12 @@ async function render() {
 }
 
 app.addEventListener('click', async (ev) => {
-  const ref = ev.target?.dataset?.retry
+  const ref = ev.target?.dataset?.retry ?? ev.target?.dataset?.reprocess
   if (!ref) return
+  const action = ev.target.dataset.retry ? 'retry' : 'reprocess'
   ev.target.disabled = true
   try {
-    await api(`calls/${encodeURIComponent(ref)}/retry`, { method: 'POST' })
+    await api(`calls/${encodeURIComponent(ref)}/${action}`, { method: 'POST' })
   } catch (e) {
     alert(e.message)
   }

@@ -149,8 +149,11 @@ export function targetOf(contact) {
   return isSfId(contact.accountId) ? contact.accountId : null
 }
 
-/** A call can be written when its Task has a WhatId (an account) or a Lead as WhoId; else it waits for an account. */
-export const hasTarget = (contact) => Boolean(contact && (isSfId(contact.accountId) || (contact.type === 'Lead' && isSfId(contact.id))))
+/**
+ * A call can be written when its Task has a WhatId (an account) or a WhoId (a Contact or Lead). A Contact without a known
+ * account is written with WhoId only, as main.py create_call_log did. Only a call without any Salesforce record waits.
+ */
+export const hasTarget = (contact) => Boolean(contact && (isSfId(contact.accountId) || ((contact.type === 'Lead' || contact.type === 'Contact') && isSfId(contact.id))))
 
 // ---------- payloads ----------
 

@@ -20,6 +20,20 @@ const START_OF = { uploading: 0, transcribing: 3, summarizing: 10, writing: 18, 
 const FAILED_LINE = 'Testfout: de transcriptie mislukte. Probeer opnieuw.'
 const SF_LINE = 'Testfout: Salesforce gaf geen antwoord.'
 
+// As the cockpit (plugin/lib/callbridge/testroutes.js maskHeader): secrets show at most their last 4 characters.
+const SECRET_NAMES = new Set(['cf-access-token', 'cf-access-jwt-assertion', 'cf-access-client-secret', 'proxy-authorization', 'x-api-key', 'x-auth-token'])
+const tail = (v) => (v.length >= 8 ? v.slice(-4) : '')
+export function maskHeader(name, value) {
+  const v = String(value ?? '')
+  if (name === 'authorization') {
+    const m = /^(\S+)\s+(\S+)$/.exec(v)
+    return m ? `${m[1]} ***${tail(m[2])}` : `***${tail(v)}`
+  }
+  if (name === 'cookie' || name === 'set-cookie') return '***'
+  if (SECRET_NAMES.has(name)) return `***${tail(v)}`
+  return v.slice(0, 512)
+}
+
 const tOk = (status, data) => json(status, { ok: true, data: { ...data, test: true }, at: nowIso(), test: true })
 const tFail = (status, code, message) => json(status, { ok: false, error: { code, message }, at: nowIso(), test: true })
 
@@ -113,12 +127,7 @@ export async function handleTest(request, env, parts) {
   const method = request.method
   if (a === 'echo' && parts.length === 1 && method === 'GET') {
     const headers = {}
-    for (const [k, v] of request.headers) {
-      if (k === 'authorization') headers[k] = `Bearer ***${v.slice(-4)}`
-      else if (k === 'cf-access-token' || k === 'cf-access-jwt-assertion') headers[k] = `***${v.slice(-4)}`
-      else if (k === 'cookie') headers[k] = '***'
-      else headers[k] = v
-    }
+    for (const [k, v] of request.headers) headers[k] = maskHeader(k, v)
     return tOk(200, {
       method,
       headers,

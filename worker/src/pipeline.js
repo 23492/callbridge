@@ -122,7 +122,13 @@ async function stepWrite(env, row) {
     Object.assign(w, change)
     await patch(env, ref, { write: JSON.stringify(w) })
   }
+  // A write that started in dry-run and now runs live starts over: fake DRYRUN ids must never reach Salesforce.
+  if (w.dryRun === true && !dryRun(env)) {
+    for (const k of Object.keys(w)) delete w[k]
+  }
   if (w.dryRun === undefined) await save({ dryRun: dryRun(env) })
+  // Live writes only for records the Worker looked up itself: with reads off a picked id is unchecked.
+  if (!dryRun(env) && !readsOn(env)) throw new SalesforceError('Echt schrijven vraagt SF_READS=on, zodat het gekozen Salesforce-record eerst gecontroleerd is.', false)
   const callDate = amsterdamDate(row.started_at)
   let ownerId = null
   const owner = async () => (ownerId ??= await sf.userId())

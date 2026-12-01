@@ -40,7 +40,13 @@ export const LINES = Object.freeze({
 })
 
 export const ok = (status, data, extra = {}) => json(status, { ok: true, data, at: nowIso(), ...extra })
-export const fail = (status, code, message, extra = {}) => json(status, { ok: false, error: { code, message }, at: nowIso(), ...extra })
+export const fail = (status, code, message, extra = {}, headers = {}) => json(status, { ok: false, error: { code, message }, at: nowIso(), ...extra }, headers)
+/**
+ * The app (Core/DSHProtocol.swift classifyDSHResponse, step 3) reads a WWW-Authenticate header starting with
+ * "Cloudflare-Access" as accessMissing: it pauses the queue with "Log in bij DSH" and keeps the recording. A JSON 403
+ * without it would read as rejected and fail the session, so every Access refusal of the Worker carries the header.
+ */
+export const ACCESS_CHALLENGE = { 'www-authenticate': 'Cloudflare-Access realm="callbridge"' }
 
 /** A request that looks like it came from a browser or carries a page token. */
 export function refusedRequest(request, url) {
@@ -278,6 +284,44 @@ export async function retryCall(env, ctx, ref) {
   return ok(200, callView(await getCall(env, ref)))
 }
 
+// ---------- reprocess (status page) ----------
+
+/** True when a done call may be processed again: it waits for an account, or it was only logged in dry-run. */
+export function reprocessable(row) {
+  if (row?.status !== 'done' || !row.summary) return false
+  const { step } = statusOf(row)
+  return step === 'waiting_for_account' || step === 'dry_run'
+}
+
+/**
+ * POST /api/calls/<ref>/reprocess: the contact is resolved again with the current settings (reads on: checked or looked
+ * up by number) and the write runs again from the start with the current dry-run setting. Never for a call that was
+ * written for real, so a call is never logged twice. Returns { status, body } for the status page API.
+ */
+export async function reprocessCall(env, ctx, ref) {
+  const row = await getCall(env, ref)
+  if (!row) return { status: 404, body: { error: { code: 'not_found', message: LINES.notFound } } }
+  if (!reprocessable(row)) return { status: 409, body: { error: { code: 'conflict', message: 'Alleen een gesprek dat op een account wacht of alleen in dry-run gelogd is, kan opnieuw verwerkt worden.' } } }
+  let found
+  try {
+    found = await resolveContact(env, createSalesforce(env), { salesforceId: row.sf_id, salesforceType: row.sf_type, phone: row.phone })
+  } catch (e) {
+    if (e instanceof ContactError) return { status: 422, body: { error: { code: 'not_found', message: LINES.noRecord } } }
+    return { status: 503, body: { error: { code: 'salesforce', message: LINES.salesforce } } }
+  }
+  // An unchecked pick never replaces a contact that was already checked.
+  const old = parseJson(row.contact)
+  const contact = found.via === 'provided_unchecked' && old && row.via === 'provided' ? old : found.contact
+  const next = hasTarget(contact) ? 'writing' : 'done'
+  const res = await env.DB.prepare("UPDATE calls SET contact = ?, via = ?, target = ?, status = ?, write = '{}', attempts = 0, error = NULL, updated_at = ? WHERE client_ref = ? AND status = 'done'")
+    .bind(contact ? JSON.stringify(contact) : null, contact === old ? row.via : found.via, targetOf(contact), next, nowIso(), ref)
+    .run()
+  if (!res.meta?.changes) return { status: 409, body: { error: { code: 'conflict', message: LINES.notFailed } } }
+  console.log(`callbridge reprocess ${ref} (${found.via}) -> ${next}`)
+  if (next === 'writing') ctx.waitUntil(advance(env, ref))
+  return { status: 200, body: { ok: true, status: next } }
+}
+
 // ---------- the router ----------
 
 export async function v1(request, env, ctx, parts, url) {
@@ -288,7 +332,7 @@ export async function v1(request, env, ctx, parts, url) {
   try {
     await requireAppAccess(request, env)
   } catch (e) {
-    if (e instanceof HttpError) return fail(e.status, e.code, e.message)
+    if (e instanceof HttpError) return fail(e.status, e.code, e.message, {}, e.status === 403 ? ACCESS_CHALLENGE : {})
     throw e
   }
   if (a === 'pair' && parts.length === 1) {
