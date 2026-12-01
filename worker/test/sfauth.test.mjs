@@ -27,7 +27,11 @@ test('exchange: refresh_token grant with client PlatformCLI and no secret; the a
 })
 
 test('a 401 from the API fetches a new access token once and repeats the call', async () => {
-  const t = await start({ bindings: SF_BINDINGS })
+  // AssemblyAI stays 'processing', so the pipelines of these uploads never reach Salesforce in the
+  // background: only the uploads themselves use tokens, and the counts below are deterministic.
+  const mocks = createMocks()
+  mocks.aaiPollsUntilDone = 1_000_000
+  const t = await start({ mocks, bindings: SF_BINDINGS })
   try {
     const token = await pairClient(t)
     await upload(t, token, FIELDS, new Uint8Array([1, 2, 3, 4]))
