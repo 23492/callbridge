@@ -17,9 +17,8 @@ func rec(_ stage: SessionStage, route: SessionRoute = .local, accepted: Bool = f
 }
 
 // Route choice (D-10, D-12)
-check(chooseRoute(for: rec(.awaitingDecision, accepted: true), dshEnabled: false) == .dsh, "chooseRoute accepted + toggle off -> dsh")
-check(chooseRoute(for: rec(.awaitingDecision), dshEnabled: true) == .dsh, "chooseRoute not accepted + toggle on -> dsh")
-check(chooseRoute(for: rec(.awaitingDecision), dshEnabled: false) == .local, "chooseRoute not accepted + toggle off -> local")
+check(chooseRoute(for: rec(.awaitingDecision, accepted: true)) == .dsh, "chooseRoute accepted -> dsh")
+check(chooseRoute(for: rec(.awaitingDecision)) == .dsh, "chooseRoute not accepted -> dsh (the only route since 3.0.1)")
 
 // Cockpit status mapping (D-16)
 check(stageForCockpit(status: "uploading", step: nil, taskId: nil) == .uploading, "cockpit uploading -> uploading")
@@ -75,22 +74,11 @@ check(hasPendingDSHWork([rec(.awaitingAccount, route: .dsh, accepted: true)]) ==
 check(hasPendingDSHWork([rec(.logging, route: .dsh, accepted: true), rec(.uploading, route: .local)]) == true, "pending dsh work among local sessions")
 
 // Credential keys (D-08)
-check(requiredCredentialKeys(dshEnabled: true) == ["SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"], "DSH on needs only the four SF keys")
-check(requiredCredentialKeys(dshEnabled: false) == ["ASSEMBLYAI_API_KEY", "GEMINI_API_KEY", "SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"], "DSH off needs all six keys in the current order")
+check(requiredCredentialKeys() == ["SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"], "the gate needs only the four SF keys")
 
 // Settings keys and the DSH toggle (D-06, D-26)
-check(dshEnabledDefaultsKey == "workerRouteEnabled", "Worker route defaults key (new in 3.0.1)")
 check(dshUseTestRoutesDefaultsKey == "dshUseTestRoutes", "dshUseTestRoutes defaults key")
 check(dshTestScenarioDefaultsKey == "dshTestScenario", "dshTestScenario defaults key")
-let suiteName = "callbridge-tests-\(UUID().uuidString)"
-if let suite = UserDefaults(suiteName: suiteName) {
-    check(readDSHEnabled(suite) == true, "readDSHEnabled on a fresh suite -> true")
-    suite.set(false, forKey: dshEnabledDefaultsKey)
-    check(readDSHEnabled(suite) == false, "readDSHEnabled after setting false -> false")
-    suite.removePersistentDomain(forName: suiteName)
-} else {
-    check(false, "UserDefaults(suiteName:) returned nil")
-}
 check(keepsRecordingWhenDone(dshTest: true), "test route done keeps the recording")
 check(!keepsRecordingWhenDone(dshTest: false), "real route done trashes the recording")
 

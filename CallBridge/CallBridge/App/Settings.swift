@@ -20,14 +20,6 @@ class SettingsViewModel: ObservableObject {
         }
     }
 
-    /// "Verwerken via de CallBridge-server", saved immediately like the beta toggle (default on).
-    @Published var dshEnabled: Bool = readDSHEnabled(.standard) {
-        didSet {
-            guard dshEnabled != oldValue else { return }
-            UserDefaults.standard.set(dshEnabled, forKey: dshEnabledDefaultsKey)
-            debugLog("Settings: Worker route \(dshEnabled ? "on" : "off")")
-        }
-    }
     /// The one-time code from the Worker's status page. Never logged.
     @Published var pairingCode: String = ""
     @Published var isPaired: Bool = false
@@ -45,8 +37,6 @@ class SettingsViewModel: ObservableObject {
     @Published var hasAccessKey: Bool = false
     @Published var accessMessage: String = ""
 
-    @Published var assemblyAIKey: String = ""
-    @Published var geminiKey: String = ""
     @Published var sfUsername: String = ""
     @Published var sfPassword: String = ""
     @Published var sfSecurityToken: String = ""
@@ -56,8 +46,6 @@ class SettingsViewModel: ObservableObject {
     @Published var isSaving: Bool = false
 
     init() {
-        assemblyAIKey   = KeychainHelper.read(key: "ASSEMBLYAI_API_KEY") ?? ""
-        geminiKey       = KeychainHelper.read(key: "GEMINI_API_KEY") ?? ""
         sfUsername      = KeychainHelper.read(key: "SF_USERNAME") ?? ""
         sfPassword      = KeychainHelper.read(key: "SF_PASSWORD") ?? ""
         sfSecurityToken = KeychainHelper.read(key: "SF_SECURITY_TOKEN") ?? ""
@@ -196,9 +184,9 @@ class SettingsViewModel: ObservableObject {
 
     func save() {
         isSaving = true
-        // D-08: with the Worker route on the AI fields may be empty; never overwrite stored keys with "".
-        if !assemblyAIKey.isEmpty { KeychainHelper.save(key: "ASSEMBLYAI_API_KEY", value: assemblyAIKey) }
-        if !geminiKey.isEmpty     { KeychainHelper.save(key: "GEMINI_API_KEY",     value: geminiKey) }
+        // The AssemblyAI and Gemini keys of the removed local pipeline (3.0.1) leave the Keychain.
+        KeychainHelper.delete(key: "ASSEMBLYAI_API_KEY")
+        KeychainHelper.delete(key: "GEMINI_API_KEY")
         KeychainHelper.save(key: "SF_USERNAME",        value: sfUsername)
         KeychainHelper.save(key: "SF_PASSWORD",        value: sfPassword)
         KeychainHelper.save(key: "SF_SECURITY_TOKEN",  value: sfSecurityToken)
@@ -215,7 +203,6 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             Form {
                 Section("CallBridge-server") {
-                    Toggle("Verwerken via de CallBridge-server", isOn: $viewModel.dshEnabled)
                     Text(viewModel.isPaired ? "Gekoppeld" : "Niet gekoppeld")
                         .foregroundColor(viewModel.isPaired ? Color.green : Color.secondary)
                     TextField("Koppelcode", text: $viewModel.pairingCode)
@@ -249,13 +236,6 @@ struct SettingsView: View {
                             .font(.callout)
                     }
                     Text("Het Cloudflare Access service token voor callbridge.knoppsmart.com (Zero Trust, Service Auth).")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Section("API Keys") {
-                    SecureField("AssemblyAI API key", text: $viewModel.assemblyAIKey)
-                    SecureField("Gemini API key",     text: $viewModel.geminiKey)
-                    Text("Alleen nodig als 'Verwerken via de CallBridge-server' uit staat.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -297,8 +277,6 @@ struct SettingsView: View {
                 Spacer()
                 Button("Opslaan") { viewModel.save() }
                     .disabled(
-                        (!viewModel.dshEnabled && viewModel.assemblyAIKey.isEmpty) ||
-                        (!viewModel.dshEnabled && viewModel.geminiKey.isEmpty) ||
                         viewModel.sfUsername.isEmpty ||
                         viewModel.sfPassword.isEmpty ||
                         viewModel.sfSecurityToken.isEmpty ||

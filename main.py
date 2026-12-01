@@ -1,30 +1,21 @@
-import hashlib
 import logging
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import uuid
 from collections import deque
 from pathlib import Path
 
-from fastapi import FastAPI, UploadFile, File, BackgroundTasks, Form, Query, HTTPException, Request
+from fastapi import FastAPI, Form, Query, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services.transcription import transcribe_audio
-from services.summarizer import generate_summary, extract_action_items
 from services.salesforce import (
     find_contact_by_phone,
     resolve_provided_record,
     search_contacts,
-    create_call_log,
-    create_transcript_content_note,
-    link_note_to_task,
-    create_action_task,
     create_nno_log,
     create_nno_task,
     create_callback_task,
@@ -127,8 +118,6 @@ def _fail_job(job_id: str):
         _processing_jobs.pop(job_id, None)
 
 
-# Serve dashboard static files
-app.mount("/dashboard", StaticFiles(directory=os.path.join(_base_dir, "dashboard"), html=True), name="dashboard")
 
 
 def log_dry_run_state() -> None:
@@ -391,298 +380,6 @@ def _log_nno_checkpointed(ref: str, contact: dict, salesforce_id: str) -> tuple[
         except Exception as ledger_error:
             logger.error("Could not record failure for client_ref %s: %s", ref, ledger_error)
         raise HTTPException(status_code=502, detail=str(e))
-
-
-@app.post("/process")
-async def process_recording(
-    background_tasks: BackgroundTasks,
-    audio: UploadFile = File(...),
-    phone_number: str = Form(...),
-    direction: str = Form("Outbound"),
-    salesforce_id: str | None = Form(None),
-    salesforce_type: str | None = Form(None),
-    client_ref: str | None = Form(None),
-):
-    """
-    Process an audio recording. Called by CallBridge after user confirms save.
-    Phone number is always provided by CallBridge.
-
-    client_ref is the app's session id. A session that already finished returns
-    {"status": "duplicate", "task_id": ...} without writing anything (D-11).
-    """
-    if salesforce_id or salesforce_type:
-        if salesforce_type not in ALLOWED_RECORD_TYPES or not is_valid_sf_id(salesforce_id):
-            raise HTTPException(status_code=400, detail="Invalid salesforce_id/salesforce_type")
-    if client_ref is not None and not ledger.is_valid_client_ref(client_ref):
-        raise HTTPException(status_code=400, detail="Invalid client_ref")
-
-    content = await audio.read()
-    return _start_pipeline(
-        background_tasks, audio.filename, content, client_ref,
-        phone_number=phone_number,
-        direction=direction,
-        salesforce_id=salesforce_id,
-        salesforce_type=salesforce_type,
-    )
-
-
-@app.post("/process-manual")
-async def process_manual(
-    background_tasks: BackgroundTasks,
-    audio: UploadFile = File(...),
-    phone_number: str = Form(...),
-    direction: str = Form("Outbound"),
-    client_ref: str | None = Form(None),
-):
-    """Dashboard endpoint for manual uploads."""
-    if client_ref is not None and not ledger.is_valid_client_ref(client_ref):
-        raise HTTPException(status_code=400, detail="Invalid client_ref")
-
-    content = await audio.read()
-    return _start_pipeline(
-        background_tasks, audio.filename, content, client_ref,
-        phone_number=phone_number,
-        direction=direction,
-    )
-
-
-def _start_pipeline(background_tasks, filename, content: bytes, client_ref: str | None, **pipeline_kwargs):
-    """Ledger check, temp file and background scheduling shared by /process and /process-manual."""
-    phone_number = pipeline_kwargs["phone_number"]
-    audio_sha256 = hashlib.sha256(content).hexdigest()
-    # Dashboard and older clients send no session id; the audio hash still guards them.
-    ref = client_ref or str(uuid.uuid4())
-
-    entry = ledger.lookup(ref)
-    if entry and entry.get("kind", "call") != "call":
-        logger.warning("Rejected /process for client_ref %s: ledger entry is kind %s", ref, entry.get("kind"))
-        raise HTTPException(status_code=409, detail="client_ref hoort bij een ander soort sessie")
-    if entry and entry.get("status") == "done":
-        logger.info("Deduplicated /process for client_ref %s -> Task %s", ref, entry.get("call_task_id"))
-        return {"status": "duplicate", "task_id": entry.get("call_task_id")}
-    if not ledger.claim(ref):
-        logger.info("client_ref %s is already being processed; not starting a second pipeline", ref)
-        return {"status": "processing", "file": filename, "phone": phone_number}
-
-    try:
-        suffix = os.path.splitext(filename or ".wav")[1]
-        fd, temp_path = tempfile.mkstemp(suffix=suffix, prefix="calllog_")
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-    except Exception:
-        ledger.release(ref)
-        raise
-
-    logger.info("Received: %s, phone: %s, sf: %s/%s, client_ref: %s", filename, phone_number,
-                pipeline_kwargs.get("salesforce_type"), pipeline_kwargs.get("salesforce_id"), ref)
-
-    job_id = str(uuid.uuid4())
-    _start_job(job_id)
-    background_tasks.add_task(
-        process_pipeline,
-        job_id,
-        temp_path,
-        client_ref=ref,
-        audio_sha256=audio_sha256,
-        **pipeline_kwargs,
-    )
-
-    return {"status": "processing", "file": filename, "phone": phone_number}
-
-
-def process_pipeline(
-    job_id: str,
-    audio_path: str,
-    phone_number: str,
-    direction: str = "Outbound",
-    salesforce_id: str | None = None,
-    salesforce_type: str | None = None,
-    client_ref: str | None = None,
-    audio_sha256: str | None = None,
-):
-    """
-    Full processing pipeline. Runs as a sync background task.
-    Phone number is always provided (by CallBridge or dashboard).
-
-    With client_ref set, every step and every Salesforce write is checkpointed in
-    the ledger, so a resend of the same session skips what already happened.
-    Without it (direct callers) the pipeline behaves as before.
-    """
-    ref = client_ref
-    if ref:
-        logger.info("Pipeline start for client_ref %s", ref)
-        ledger.checkpoint(ref, kind="call", status="processing", step="starting", audio_sha256=audio_sha256)
-    try:
-        # 1. Find contact in Salesforce (or use provided ID)
-        resolved_type = salesforce_type or "Contact"
-        if salesforce_id and salesforce_type:
-            contact = resolve_provided_record(salesforce_id, salesforce_type)
-            resolved_type = salesforce_type
-            logger.info("Using provided Salesforce record: %s (%s)", contact["Name"], salesforce_type)
-        else:
-            contact = find_contact_by_phone(phone_number)
-            if contact is None:
-                logger.error("No Salesforce contact found for %s. Skipping.", phone_number)
-                _notify_error(f"Geen contact gevonden voor {phone_number}")
-                _fail_job(job_id)
-                ledger.checkpoint(ref, status="failed", error=f"no contact for {phone_number}")
-                return
-            resolved_type = contact.get("attributes", {}).get("type", "Contact")
-
-        # The same recording logged to the same record from another session is a
-        # duplicate (D-09). Only an entry that already wrote its call Task, or is
-        # running now, blocks: a stale entry that died before any write must not
-        # turn this recording into one that can never be logged.
-        target_id = contact.get("Id") or contact.get("AccountId")
-        if ref and audio_sha256 and is_valid_sf_id(target_id):
-            ledger.checkpoint(ref, target_id=target_id)
-            other = ledger.lookup_by_hash(audio_sha256, target_id)
-            other_entry = ledger.lookup(other) if other and other != ref else None
-            if other_entry and (other_entry.get("call_task_id") or ledger.in_flight(other)):
-                other_task_id = other_entry.get("call_task_id")
-                logger.info("Deduplicated recording %s for %s: same audio as client_ref %s", ref, target_id, other)
-                ledger.checkpoint(ref, status="done", step="done", duplicate_of=other, call_task_id=other_task_id)
-                if other_task_id:
-                    _complete_job(job_id, contact["Name"], target_id, resolved_type, other_task_id)
-                else:
-                    _fail_job(job_id)
-                return
-            ledger.link_hash(audio_sha256, target_id, ref)
-
-        _update_job(job_id, contact_name=contact["Name"], step="transcribing")
-        ledger.checkpoint(ref, step="transcribing")
-
-        # 2. Transcribe audio via AssemblyAI (a resume reuses the cached result)
-        result = ledger.load_transcript(ref)
-        if result is not None:
-            logger.info("Using cached transcript for client_ref %s", ref)
-        else:
-            logger.info("Transcribing audio for %s...", contact["Name"])
-            result = transcribe_audio(audio_path)
-            ledger.save_transcript(ref, result)
-        transcript = result["full_text"]
-
-        if not transcript.strip():
-            logger.warning("Empty transcript for %s. Skipping.", contact["Name"])
-            _notify_error(f"Leeg transcript voor {contact['Name']}")
-            _fail_job(job_id)
-            ledger.checkpoint(ref, status="failed", error="empty transcript")
-            return
-
-        _update_job(job_id, step="summarizing")
-        ledger.checkpoint(ref, step="summarizing")
-
-        entry = ledger.lookup(ref) or {}
-        if "summary" in entry:
-            # A resume reuses summary and actions, so an existing call Task never
-            # gets a different Description and Gemini is not paid twice.
-            logger.info("Using cached summary and actions for client_ref %s", ref)
-            summary = entry["summary"]
-            summary_ok = entry.get("summary_ok", True)
-            duration = entry.get("duration")
-            actions = entry.get("actions") or []
-            follow_up_date = entry.get("follow_up_date")
-            _update_job(job_id, step="extracting_actions")
-            ledger.checkpoint(ref, step="extracting_actions")
-        else:
-            # 3. Generate summary via Gemini. A failure here must not throw away a paid-for
-            # transcript: log the call anyway, with the transcript attached as usual.
-            logger.info("Generating summary...")
-            summary_ok = True
-            try:
-                summary = generate_summary(transcript)
-            except Exception as e:
-                logger.error("Summary generation failed (logging call without summary): %s", e, exc_info=True)
-                summary = f"Samenvatting mislukt ({e}). Zie het transcript in de bijlage."
-                summary_ok = False
-
-            # 4. Get call duration from AssemblyAI response
-            duration = result["audio_duration"]
-
-            _update_job(job_id, step="extracting_actions")
-            ledger.checkpoint(ref, step="extracting_actions")
-
-            # 5. Extract action items from summary
-            follow_up_date = None
-            actions = []
-            try:
-                actions = extract_action_items(summary) if summary_ok else []
-                for action in actions:
-                    if action.get("is_follow_up_call") and action.get("due_date"):
-                        follow_up_date = action["due_date"]
-                logger.info("Extracted %d action items (follow-up: %s)", len(actions), follow_up_date)
-            except Exception as e:
-                logger.warning("Action item extraction failed (non-fatal): %s", e)
-
-            ledger.checkpoint(ref, summary=summary, summary_ok=summary_ok, duration=duration,
-                              actions=actions, follow_up_date=follow_up_date)
-
-        _update_job(job_id, step="saving_to_salesforce")
-        ledger.checkpoint(ref, step="saving_to_salesforce")
-
-        # 6. Create Call Log in Salesforce (with follow-up date if found)
-        entry = ledger.lookup(ref) or {}
-        if entry.get("call_task_id"):
-            task_id = entry["call_task_id"]
-            logger.info("Call Task %s already exists for client_ref %s; not creating it again", task_id, ref)
-        else:
-            task_id = create_call_log(contact, summary, duration, direction, follow_up_date)
-            entry = ledger.checkpoint(ref, call_task_id=task_id)
-
-        # The logged call satisfies any overdue follow-up reminder on the person.
-        # Only now — after the call Task exists — so a failed transcription/summary
-        # never silently closes a reminder without leaving a call record.
-        if contact.get("Id") and not entry.get("followups_done"):
-            complete_due_followup_tasks(contact["Id"])
-            entry = ledger.checkpoint(ref, followups_done=True)
-
-        # 7. Create transcript note and link to Task (two checkpointed writes)
-        note_id = entry.get("note_id")
-        if not note_id:
-            note_id = create_transcript_content_note(transcript)
-            entry = ledger.checkpoint(ref, note_id=note_id)
-        if not entry.get("note_linked"):
-            link_note_to_task(note_id, task_id)
-            entry = ledger.checkpoint(ref, note_linked=True)
-            logger.info("Created ContentNote %s linked to Task %s", note_id, task_id)
-
-        # 8. Create separate tasks for non-follow-up action items. A failed one
-        # stays non-fatal and is not recorded, so a resume retries only it.
-        action_task_ids = dict(entry.get("action_task_ids") or {})
-        for index, action in enumerate(actions):
-            if action.get("is_follow_up_call"):
-                continue
-            key = str(index)
-            if key in action_task_ids:
-                continue
-            try:
-                action_task_ids[key] = create_action_task(contact, action["description"], action.get("due_date"))
-                ledger.checkpoint(ref, action_task_ids=action_task_ids)
-            except Exception as e:
-                logger.warning("Failed to create action task: %s", e)
-
-        logger.info("Pipeline complete: %s (%s) -> Task %s", contact["Name"], phone_number, task_id)
-        ledger.checkpoint(ref, status="done", step="done")
-        # Account-only associations have no person Id; the menu links to the Account.
-        record_id = contact.get("Id") or contact.get("AccountId") or ""
-        _complete_job(job_id, contact["Name"], record_id, resolved_type, task_id)
-        _notify_success(contact["Name"])
-
-    except Exception as e:
-        logger.error("Pipeline error: %s", e, exc_info=True)
-        _fail_job(job_id)
-        try:
-            ledger.checkpoint(ref, status="failed", error=str(e))
-        except Exception as ledger_error:
-            logger.error("Could not record failure for client_ref %s: %s", ref, ledger_error)
-        _notify_error(str(e))
-    finally:
-        ledger.release(ref)
-        # 9. Clean up temp file — also on failure (the app keeps the original).
-        try:
-            os.remove(audio_path)
-        except OSError:
-            pass
 
 
 def _osa_str(value: str) -> str:

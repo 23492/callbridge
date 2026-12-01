@@ -39,45 +39,6 @@ def _dry_lines(cm, prefix):
     return [r.getMessage() for r in cm.records if r.getMessage().startswith(prefix)]
 
 
-class PipelineDryRunTest(unittest.TestCase):
-    def setUp(self):
-        self.fake = FakeSalesforce(query_results=CONTACT_QUERY)
-        support.patch_backend(self, self.fake, actions=ACTIONS)
-
-    def _run_pipeline(self):
-        main.process_pipeline(
-            "job-dry-1",
-            _temp_audio(),
-            "+31612345678",
-            direction="Outbound",
-            salesforce_id=CONTACT_ID,
-            salesforce_type="Contact",
-        )
-
-    def test_pipeline_makes_no_writes(self):
-        with mock.patch.dict(os.environ, DRY_ON):
-            self._run_pipeline()
-        self.assertEqual(self.fake.writes(), [])
-
-    def test_pipeline_logs_every_would_be_write(self):
-        with mock.patch.dict(os.environ, DRY_ON):
-            with self.assertLogs("services.salesforce", level="INFO") as cm:
-                self._run_pipeline()
-        task_lines = _dry_lines(cm, "DRY-RUN create Task ")
-        self.assertEqual(len([m for m in task_lines if "Sales Call" in m]), 1, task_lines)
-        self.assertEqual(len([m for m in task_lines if "Not Started" in m]), 1, task_lines)
-        self.assertEqual(len(_dry_lines(cm, "DRY-RUN create ContentNote ")), 1)
-        self.assertEqual(len(_dry_lines(cm, "DRY-RUN create ContentDocumentLink ")), 1)
-
-    def test_reads_stay_real(self):
-        with mock.patch.dict(os.environ, DRY_ON):
-            self._run_pipeline()
-        self.assertTrue(
-            any("FROM Contact WHERE Id" in q and CONTACT_ID in q for q in self.fake.queries()),
-            self.fake.calls,
-        )
-
-
 class ReadOnlyProxyTest(unittest.TestCase):
     def setUp(self):
         self.fake = FakeSalesforce()
@@ -185,20 +146,6 @@ class NnoDryRunTest(unittest.TestCase):
         writes = self.fake.writes()
         self.assertEqual([w[:2] for w in writes], [("create", "Task"), ("create", "Task")], writes)
         self.assertFalse(main._completed_jobs[0]["contact_name"].startswith("[DRY-RUN]"))
-
-
-class PipelineMenuMarkingTest(unittest.TestCase):
-    def setUp(self):
-        self.fake = FakeSalesforce(query_results=CONTACT_QUERY)
-        support.patch_backend(self, self.fake, actions=ACTIONS)
-
-    def test_pipeline_dry_run_marks_menu_entry(self):
-        with mock.patch.dict(os.environ, DRY_ON):
-            main.process_pipeline(
-                "job-dry-2", _temp_audio(), "+31612345678", direction="Outbound",
-                salesforce_id=CONTACT_ID, salesforce_type="Contact",
-            )
-        self.assertEqual(main._completed_jobs[0]["contact_name"], "[DRY-RUN] Jan Jansen")
 
 
 class DryRunVisibilityTest(unittest.TestCase):

@@ -174,7 +174,8 @@ enum ResumeAction: Equatable {
     case reattachRecorder
     /// The recording finished but the user had not chosen yet: show the save dialog again.
     case showSaveDialog
-    /// D-01: resend POST /process with the same client_ref, no dialog.
+    /// A local call of a build before 3.0.1 that did not finish: held as failed on launch
+    /// (legacyLocalHeldMessage), never resent; POST /process is gone.
     case resendProcess
     /// D-01: resend POST /log-nno with the same client_ref, no dialog.
     case resendNNO

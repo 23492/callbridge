@@ -206,8 +206,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     }
 
     private func runCredentialCheck(completion: @escaping (Bool) -> Void) {
-        // D-08: the AI keys are only required while "Verwerken via de CallBridge-server" is off.
-        let keys = requiredCredentialKeys(dshEnabled: readDSHEnabled(.standard))
+        // D-08: the Salesforce keys of the local backend (contact search, NNO, recent calls).
+        let keys = requiredCredentialKeys()
         guard KeychainHelper.allPresent(keys: keys) else {
             debugLog("credentialCheckPassed: missing Keychain items — showing Settings")
             completion(false)
@@ -578,7 +578,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             self.settingsWindow?.close()
             self.settingsWindow = nil
             // Same rule as runCredentialCheck, so the two sites cannot drift (D-08).
-            if KeychainHelper.allPresent(keys: requiredCredentialKeys(dshEnabled: readDSHEnabled(.standard))) {
+            if KeychainHelper.allPresent(keys: requiredCredentialKeys()) {
                 self.pendingBackendStart = false
                 self.backendSupervisor.reloadCredentials()
             }
@@ -991,89 +991,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         }.resume()
     }
 
-    func sendToBackend(sessionID: UUID, audioPath: String, phoneNumber: String, contact: ContactInfo?, direction: String = "Outbound") {
-        guard let url = URL(string: "\(serverURL)/process") else { return }
-        updateSession(sessionID) {
-            $0.stage = .uploading
-            $0.contactID = contact?.id
-            $0.contactType = contact?.type
-            $0.contactName = contact?.name
-            $0.direction = direction
-            $0.attempts += 1
-        }
-        beginBackendWork()
-
-        // Reading (possibly hundreds of MB) and building the body off the main thread.
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard let fileData = FileManager.default.contents(atPath: audioPath), !fileData.isEmpty else {
-                DispatchQueue.main.async {
-                    NSLog("CallBridge: Cannot read recording %@", audioPath)
-                    self.updateSession(sessionID) { $0.stage = .failed; $0.error = "opname niet leesbaar" }
-                    self.showNotification(title: "CallBridge", message: "Fout: opname niet leesbaar")
-                    self.endBackendWork()
-                }
-                return
-            }
-
-            let boundary = UUID().uuidString
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            request.timeoutInterval = 120
-
-            var body = Data()
-            body.append(Self.multipartField("phone_number", phoneNumber, boundary: boundary))
-            body.append(Self.multipartField("direction", direction, boundary: boundary))
-            body.append(Self.multipartField("client_ref", sessionID.uuidString, boundary: boundary))
-            if let c = contact, let id = c.id {
-                body.append(Self.multipartField("salesforce_id", id, boundary: boundary))
-                body.append(Self.multipartField("salesforce_type", c.type, boundary: boundary))
-            }
-            let filename = (audioPath as NSString).lastPathComponent.replacingOccurrences(of: "\"", with: "_")
-            let mime: String
-            switch (audioPath as NSString).pathExtension.lowercased() {
-            case "wav": mime = "audio/wav"
-            case "m4a": mime = "audio/mp4"
-            case "aiff": mime = "audio/aiff"
-            case "caf": mime = "audio/x-caf"
-            default: mime = "audio/mpeg"
-            }
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"audio\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
-            body.append("Content-Type: \(mime)\r\n\r\n".data(using: .utf8)!)
-            body.append(fileData)
-            body.append("\r\n".data(using: .utf8)!)
-            body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-
-            URLSession.shared.uploadTask(with: request, from: body) { data, response, error in
-                let failure = Self.backendFailure(data, response, error)
-                let answer = Self.submitAnswer(data, response, error)
-                DispatchQueue.main.async {
-                    let stage = stageAfterSubmit(httpStatus: answer.httpStatus, bodyStatus: answer.bodyStatus, nno: false)
-                    self.updateSession(sessionID) {
-                        $0.stage = stage
-                        if stage == .failed { $0.error = failure ?? "onbekende fout" }
-                        if stage == .done { $0.taskID = answer.taskID }
-                    }
-                    if let failure = failure {
-                        NSLog("CallBridge: Backend error: %@", failure)
-                        self.showNotification(title: "CallBridge", message: "Fout: \(failure) — opname bewaard")
-                    } else {
-                        NSLog("CallBridge: Sent to backend successfully")
-                        self.showNotification(title: "CallBridge", message: "Opname wordt verwerkt...")
-                    }
-                    self.endBackendWork()
-                }
-            }.resume()
-        }
-    }
-
     // MARK: - Route Entry
 
     /// The one entry for "Opslaan" in the save dialog and "Verwerken" in the manual window.
-    /// The route is chosen here once and stored on the session (D-09): local goes to the
-    /// existing POST /process path unchanged (D-10, TRX-07), dsh goes to the DSH queue,
-    /// which never calls POST /process or /log-nno for that session (TRX-04).
+    /// Since 3.0.1 every session goes to the CallBridge-Worker through the DSH queue, which
+    /// never calls the local backend's /log-nno for that session (TRX-04). The local
+    /// /process pipeline is gone.
     ///
     /// Hidden test setting (D-26), no UI:
     ///   defaults write com.welisa.callbridge dshUseTestRoutes -bool YES
@@ -1086,14 +1009,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             debugLog("submitSession: no record for \(sessionID)")
             return
         }
-        let route = chooseRoute(for: record, dshEnabled: readDSHEnabled(.standard))
+        let route = chooseRoute(for: record)
         debugLog("submitSession: \(sessionID) route \(route.rawValue)")
-        switch route {
-        case .local:
-            updateSession(sessionID) { $0.route = .local }
-            sendToBackend(sessionID: sessionID, audioPath: audioPath, phoneNumber: phoneNumber,
-                          contact: contact, direction: direction)
-        case .dsh:
+        do {
             // D-26: a session keeps the target (test or real routes) it was created with.
             let useTestRoutes = record.dshAccepted ? record.dshTest : UserDefaults.standard.bool(forKey: dshUseTestRoutesDefaultsKey)
             updateSession(sessionID) {
@@ -1353,7 +1271,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         var dshResumes: [UUID] = []
         for record in sessionStore.list() {
             switch resumeAction(for: record, now: now) {
-            case .resendProcess, .resendNNO:
+            case .resendProcess:
+                // A local call of an older build: never resent by itself (legacyLocalHeldMessage).
+                updateSession(record.id) {
+                    $0.stage = .failed
+                    $0.error = legacyLocalHeldMessage
+                }
+            case .resendNNO:
                 pendingResumes.append(record.id)
             case .reattachRecorder:
                 toReattach.append(record)
@@ -1462,12 +1386,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
                                       phone: nil, account_name: nil, account_id: nil)
             sendNNO(sessionID: id, contact: contact, audioPath: path)
         } else {
+            // A local call of an older build: Kiran checked Salesforce, so it goes to the
+            // Worker now (the local pipeline is gone since 3.0.1).
             var contact: ContactInfo?
             if record.contactID != nil || record.contactName != nil {
                 contact = ContactInfo(id: record.contactID, name: record.contactName ?? "", type: record.contactType ?? "Contact",
                                       phone: nil, account_name: nil, account_id: nil)
             }
-            sendToBackend(sessionID: id, audioPath: path, phoneNumber: record.phoneNumber,
+            submitSession(sessionID: id, audioPath: path, phoneNumber: record.phoneNumber,
                           contact: contact, direction: record.direction ?? "Outbound")
         }
         rebuildMenu()
@@ -1516,14 +1442,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
                 showNotification(title: "CallBridge", message: resumeNotificationText(for: record))
                 sendNNO(sessionID: id, contact: contact, audioPath: path)
             } else {
-                var contact: ContactInfo?
-                if record.contactID != nil || record.contactName != nil {
-                    contact = ContactInfo(id: record.contactID, name: record.contactName ?? "", type: record.contactType ?? "Contact",
-                                          phone: nil, account_name: nil, account_id: nil)
+                // Not queued any more (resumeSessionsOnLaunch holds local calls); kept safe.
+                updateSession(id) {
+                    $0.stage = .failed
+                    $0.error = legacyLocalHeldMessage
                 }
-                showNotification(title: "CallBridge", message: resumeNotificationText(for: record))
-                sendToBackend(sessionID: id, audioPath: path, phoneNumber: record.phoneNumber,
-                              contact: contact, direction: record.direction ?? "Outbound")
             }
         }
     }

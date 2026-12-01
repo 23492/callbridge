@@ -96,8 +96,8 @@ class BackendSupervisor {
         proc.currentDirectoryURL = URL(fileURLWithPath: supportDir)
 
         var env = ProcessInfo.processInfo.environment
-        let credentialKeys = ["ASSEMBLYAI_API_KEY", "GEMINI_API_KEY",
-                              "SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"]
+        // Salesforce only: the backend no longer transcribes or summarises (3.0.1).
+        let credentialKeys = requiredCredentialKeys()
         for key in credentialKeys {
             if let value = KeychainHelper.read(key: key) {
                 env[key] = value

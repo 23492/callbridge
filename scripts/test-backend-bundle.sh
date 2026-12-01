@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Integration test for callbridge-server PyInstaller bundle (Phase 2, Plan 03)
-# Tests: /health (200), /contact-search (reachable; valid JSON w/ creds), /process (accepted, status=processing)
-# sf-prod-gate: backend runs with all credentials stripped and the pipeline is killed
-#   before the Salesforce step completes — no production writes
+# Tests: /health (200), /contact-search (reachable; valid JSON w/ creds), /process gone (404)
+# sf-prod-gate: the backend runs with all credentials stripped, so nothing reaches Salesforce
 
 set -e
 
@@ -153,47 +152,14 @@ else
     pass "/contact-search reachable (HTTP $SEARCH_CODE — expected: test backend runs without Salesforce credentials)"
 fi
 
-# Step 8: /process — returns job_id
+# Step 8: /process is gone (3.0.1): transcription and summaries run in the CallBridge-Worker
 echo ""
-echo "--- Step 8: /process (sf-prod-gate: pipeline killed before Salesforce step) ---"
-echo "NOTE: SF prod gate — pipeline intentionally killed before Salesforce step completes."
-echo "      No Salesforce production writes occur during this test."
-
-# Create a minimal silent WAV (1s, mono, 16-bit, 44100Hz) for upload
-if command -v sox > /dev/null 2>&1; then
-    sox -n -r 44100 -c 1 /tmp/test-audio.wav trim 0.0 1.0 2>/dev/null || \
-        python3 -c "
-import wave, struct
-with wave.open('/tmp/test-audio.wav', 'w') as f:
-    f.setnchannels(1); f.setsampwidth(2); f.setframerate(44100)
-    f.writeframes(struct.pack('<' + 'h' * 44100, *([0]*44100)))
-print('WAV created via Python')
-"
+echo "--- Step 8: /process removed (the Worker transcribes and summarises) ---"
+PROCESS_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "http://localhost:8765/process" 2>/dev/null || echo "000")
+if [ "$PROCESS_CODE" = "404" ] || [ "$PROCESS_CODE" = "405" ]; then
+    pass "/process answers $PROCESS_CODE: the local pipeline is gone"
 else
-    python3 -c "
-import wave, struct
-with wave.open('/tmp/test-audio.wav', 'w') as f:
-    f.setnchannels(1); f.setsampwidth(2); f.setframerate(44100)
-    f.writeframes(struct.pack('<' + 'h' * 44100, *([0]*44100)))
-print('WAV created via Python (sox not available)')
-"
-fi
-
-PROCESS_RESPONSE=$(curl -sf --max-time 10 -X POST \
-    -F "audio=@/tmp/test-audio.wav" \
-    -F "phone_number=+31612345678" \
-    "http://localhost:8765/process" 2>/dev/null || echo "")
-
-if [ -z "$PROCESS_RESPONSE" ]; then
-    fail "/process returned empty response"
-else
-    ACCEPTED=$(echo "$PROCESS_RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print('ok' if d.get('status')=='processing' else 'missing')" 2>/dev/null || echo "")
-    if [ "$ACCEPTED" = "ok" ]; then
-        pass "/process accepted upload and returned status=processing"
-        echo "  (Pipeline running async — backend will be killed before Salesforce step; sf-prod-gate enforced)"
-    else
-        fail "/process did not return status=processing. Response: $PROCESS_RESPONSE"
-    fi
+    fail "/process answered $PROCESS_CODE; expected 404 (the local pipeline should be gone)"
 fi
 
 # Step 9: Summary

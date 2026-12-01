@@ -70,16 +70,22 @@ check(actionAfterNotFound(stage: .awaitingAccount) == .holdForCheck, "404 while 
 check(notFoundHeldMessage.contains("Salesforce") && notFoundHeldMessage.contains("Opnieuw proberen"), "the held session tells Kiran to check Salesforce first")
 check(canTransition(from: .logging, to: .failed) && canTransition(from: .transcribing, to: .failed) && canTransition(from: .awaitingAccount, to: .failed), "every held stage may move to failed")
 
-// The toggle: a new key, so a Mac that switched the cockpit route off starts on the Worker route.
-check(dshEnabledDefaultsKey == "workerRouteEnabled", "toggle key is new")
-let suiteName = "callbridge-worker-tests-\(UUID().uuidString)"
-if let suite = UserDefaults(suiteName: suiteName) {
-    suite.set(false, forKey: "dshEnabled")
-    check(readDSHEnabled(suite) == true, "the old cockpit toggle off does not switch the Worker route off")
-    suite.removePersistentDomain(forName: suiteName)
-} else {
-    check(false, "UserDefaults(suiteName:) returned nil")
+// One route since 3.0.1: the Worker. No toggle, no AI keys in the credential gate.
+func localCall(_ stage: SessionStage) -> SessionRecord {
+    var r = SessionRecord(source: .call, phoneNumber: "+31612345678", now: Date())
+    r.stage = stage
+    r.route = .local
+    r.audioPath = "/rec/a.mp3"
+    return r
 }
+check(chooseRoute(for: localCall(.awaitingDecision)) == .dsh, "every new session goes to the Worker")
+check(!requiredCredentialKeys().contains("ASSEMBLYAI_API_KEY") && !requiredCredentialKeys().contains("GEMINI_API_KEY"), "no AI keys in the credential gate")
+
+// A local call of an older build that did not finish is held, never resent by itself.
+check(resumeAction(for: localCall(.transcribing), now: Date()) == .resendProcess, "an unfinished local call resumes as resendProcess")
+check(holdsLegacyLocalCall(.resendProcess), "resendProcess is held (the old pipeline may have written its Task)")
+check(!holdsLegacyLocalCall(.resendNNO), "an NNO is still resent through the local backend")
+check(legacyLocalHeldMessage.contains("Salesforce") && legacyLocalHeldMessage.contains("Opnieuw proberen"), "the held call tells Kiran to check Salesforce first")
 check(cockpitStepLabel(status: "done", step: "dry_run") == "Klaar als proef (niets in Salesforce)", "menu label for a dry-run call")
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")

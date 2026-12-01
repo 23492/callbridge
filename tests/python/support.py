@@ -211,7 +211,7 @@ def import_main():
     main = importlib.import_module("main")
     # Belt and braces: if config was imported earlier with credentials present,
     # blank the copies the backend modules hold.
-    for mod_name in ("config", "services.salesforce", "services.transcription", "services.summarizer"):
+    for mod_name in ("config", "services.salesforce"):
         mod = sys.modules.get(mod_name)
         if mod is None:
             continue
@@ -226,20 +226,16 @@ DEFAULT_SUMMARY = "Samenvatting van het gesprek."
 
 
 def patch_backend(test_case, fake, transcription=None, summary=None, actions=None):
-    """Patch Salesforce and the AI services with fakes for one test.
+    """Patch Salesforce with a fake for one test. The AI services left the backend in
+    3.0.1 (the Worker transcribes and summarises); transcription, summary and actions are
+    accepted and ignored so older call sites keep working.
 
-    Returns a dict of the started mocks (keys: transcribe, summary, extract, notify).
+    Returns a dict of the started mocks (keys: raw_sf, user_id, notify).
     """
-    transcription = DEFAULT_TRANSCRIPTION if transcription is None else transcription
-    summary = DEFAULT_SUMMARY if summary is None else summary
-    actions = [] if actions is None else actions
 
     targets = {
         "raw_sf": mock.patch("services.salesforce._raw_sf", return_value=fake),
         "user_id": mock.patch("services.salesforce._get_user_id", return_value=API_USER_ID),
-        "transcribe": mock.patch("main.transcribe_audio", return_value=transcription),
-        "summary": mock.patch("main.generate_summary", return_value=summary),
-        "extract": mock.patch("main.extract_action_items", return_value=actions),
         "notify": mock.patch("main._notify"),
     }
     started = {}

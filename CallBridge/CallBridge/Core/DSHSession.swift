@@ -2,14 +2,22 @@ import Foundation
 
 // MARK: - DSH Session Rules
 
-/// D-09, D-10, D-12: the route a session takes when it leaves awaitingDecision.
-/// A session the Worker already accepted stays on the DSH route whatever the toggle says,
-/// so a toggle flip never sends it through the local pipeline for a second call Task.
-/// Otherwise the "Transcriberen via DSH" toggle decides at send time; there is no
-/// automatic switching on Worker health.
-func chooseRoute(for record: SessionRecord, dshEnabled: Bool) -> SessionRoute {
-    if record.dshAccepted { return .dsh }
-    return dshEnabled ? .dsh : .local
+/// D-09: the route a session takes when it leaves awaitingDecision. Since 3.0.1 there is one
+/// route: the CallBridge-Worker. The local AssemblyAI/Gemini pipeline is gone (Kiran,
+/// 2026-12-01); SessionRoute.local only remains to decode sessions saved by older builds.
+func chooseRoute(for record: SessionRecord) -> SessionRoute {
+    .dsh
+}
+
+/// A call session of an older build that went through the removed local pipeline and did not
+/// finish. It is never resent by itself: the old pipeline may have written its Task before it
+/// stopped. It fails with this message, and Kiran's "Opnieuw proberen" sends it to the Worker.
+let legacyLocalHeldMessage = "Dit gesprek liep via de oude lokale verwerking, die er niet meer is. Kijk eerst in Salesforce of de call er al staat; zo niet, kies Opnieuw proberen (gaat via de CallBridge-server)."
+
+/// True for a session that the launch resume must hold instead of resending: a local call
+/// (not an NNO, which the backend still logs) that had not finished.
+func holdsLegacyLocalCall(_ action: ResumeAction) -> Bool {
+    action == .resendProcess
 }
 
 /// True when the string is present and not empty.
@@ -113,26 +121,15 @@ func hasPendingDSHWork(_ records: [SessionRecord]) -> Bool {
 
 // MARK: - DSH Settings
 
-/// UserDefaults key of the "Verwerken via de CallBridge-server" toggle (default on). A new key
-/// on purpose: the old "dshEnabled" belonged to the cockpit route (3.0.0-beta.1), and a Mac that switched
-/// it off to keep calls out of the stopped Worker must start on the Worker route again.
-let dshEnabledDefaultsKey = "workerRouteEnabled"
 /// D-26: hidden debug setting that sends sessions to the Worker test routes.
 let dshUseTestRoutesDefaultsKey = "dshUseTestRoutes"
 /// D-26: hidden debug setting naming the Worker test scenario to run.
 let dshTestScenarioDefaultsKey = "dshTestScenario"
 
-/// The "Verwerken via de CallBridge-server" toggle; true when the key was never set.
-func readDSHEnabled(_ defaults: UserDefaults) -> Bool {
-    guard defaults.object(forKey: dshEnabledDefaultsKey) != nil else { return true }
-    return defaults.bool(forKey: dshEnabledDefaultsKey)
-}
-
-/// D-08: the Keychain keys the credential gate requires. With the Worker route on,
-/// transcription and summary run in the Worker, so the AssemblyAI and Gemini keys are not
-/// needed. The Access service token is not part of the gate: without it the queue pauses
-/// and keeps every recording.
-func requiredCredentialKeys(dshEnabled: Bool) -> [String] {
-    let salesforce = ["SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"]
-    return dshEnabled ? salesforce : ["ASSEMBLYAI_API_KEY", "GEMINI_API_KEY"] + salesforce
+/// D-08: the Keychain keys the credential gate requires: the four Salesforce keys the local
+/// backend uses for contact search, NNO and the recent calls. Transcription and summary run
+/// in the Worker, so there are no AssemblyAI or Gemini keys any more. The Access service token
+/// is not part of the gate: without it the queue pauses and keeps every recording.
+func requiredCredentialKeys() -> [String] {
+    ["SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"]
 }

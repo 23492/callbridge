@@ -1,11 +1,7 @@
 import os
 
-# AssemblyAI
-ASSEMBLYAI_API_KEY = os.getenv("ASSEMBLYAI_API_KEY")
-
-# Google Gemini
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = "gemini-3-flash-preview"
+# Transcription and summaries run in the CallBridge-Worker since 3.0.1; this backend only
+# serves contact search, NNO, /status and the Salesforce credential check.
 
 # Salesforce
 SF_USERNAME = os.getenv("SF_USERNAME")

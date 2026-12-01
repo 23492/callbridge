@@ -4,7 +4,8 @@ name: Build
 # on macOS (Cocoa/SwiftUI), so this is the only place the full source is type-checked.
 on:
   push:
-    branches: [cockpit, cockpit-beta]
+    # 23492/**: feature branches of the v3 line, so they are checked without opening a PR.
+    branches: [cockpit, cockpit-beta, '23492/**']
   pull_request:
 
 jobs:
@@ -31,3 +32,23 @@ jobs:
       - name: Build app
         working-directory: CallBridge
         run: swift build -c release
+
+  # The CallBridge-Worker (worker/): script tests and the Worker in workerd via Miniflare, with
+  # AssemblyAI, Gemini and Salesforce faked. Nothing reaches Cloudflare or Salesforce.
+  worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Worker tests
+        run: npm test

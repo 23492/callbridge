@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec for callbridge-server (--onedir mode, D-06)
-# Entry: main.py | Data: dashboard/ | Output: callbridge-server/
+# Entry: main.py | Data: none (the dashboard went with the local pipeline in 3.0.1) | Output: callbridge-server/
 
 block_cipher = None
 
@@ -8,9 +8,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[
-        ('dashboard', 'dashboard'),  # Bundle dashboard/ so /dashboard endpoint works at runtime (D-08)
-    ],
+    datas=[],
     hiddenimports=[
         'multipart',
         # uvicorn uses runtime imports that PyInstaller cannot discover statically
