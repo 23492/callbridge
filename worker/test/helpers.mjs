@@ -28,10 +28,16 @@ export function createMocks() {
       { description: 'Follow-up call', due_date: '2027-01-08', is_follow_up_call: true },
     ],
     gemini503: 0,
+    refreshToken: 'test-refresh-token-0123456789',
+    tokenError: null, // e.g. 'invalid_grant': the token endpoint refuses
+    tokenRequests: [], // every exchange (form fields)
+    tokensIssued: 0,
+    apiTokens: [], // the bearer of every API call
     sfWritesOk: false, // true: Salesforce accepts writes and answers with ids (live-write tests)
     sfFailNote: 0, // the next N ContentNote creates answer 503
     sfSeq: 0,
     sf: {
+      rejectTokens: new Set(), // access tokens the API answers with 401 (an expired session)
       phoneHit: null, // a Contact row the SOSL phone search returns
       contact: { Id: '003000000000001AAA', Name: 'Jan Jansen', AccountId: '001000000000001AAA', Account: { Name: 'Acme BV' } },
       overdue: [
@@ -78,6 +84,19 @@ function outbound(mocks) {
     }
     if (url.host === 'welisa.my.salesforce.com') {
       const p = url.pathname
+      // The OAuth token endpoint (refresh_token grant, client PlatformCLI, no secret).
+      if (p === '/services/oauth2/token') {
+        const form = new URLSearchParams(body)
+        mocks.tokenRequests.push({ grant_type: form.get('grant_type'), client_id: form.get('client_id'), refresh_token: form.get('refresh_token'), client_secret: form.get('client_secret') })
+        if (mocks.tokenError) return jsonRes(400, { error: mocks.tokenError, error_description: 'expired access/refresh token' })
+        if (form.get('refresh_token') !== mocks.refreshToken || form.get('client_id') !== 'PlatformCLI') return jsonRes(400, { error: 'invalid_grant' })
+        const token = `AT-${++mocks.tokensIssued}`
+        return jsonRes(200, { access_token: token, instance_url: 'https://welisa.my.salesforce.com', id: 'https://login.salesforce.com/id/00D/005', token_type: 'Bearer', issued_at: String(Date.now()), signature: 'x', scope: 'refresh_token web api' })
+      }
+      // Every API call needs a live access token from the endpoint above.
+      const bearer = (request.headers.get('authorization') ?? '').replace(/^Bearer /, '')
+      mocks.apiTokens.push(bearer)
+      if (!/^AT-\d+$/.test(bearer) || mocks.sf.rejectTokens.has(bearer)) return jsonRes(401, [{ errorCode: 'INVALID_SESSION_ID', message: 'Session expired or invalid' }])
       if (p.endsWith('/query')) {
         const q = url.searchParams.get('q')
         if (q.startsWith('SELECT Id, Name, AccountId, Account.Name FROM Contact')) return jsonRes(200, { records: q.includes('003000000000404AAA') ? [] : [mocks.sf.contact] })
@@ -136,9 +155,14 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
     ...(persist ? { resourcePersistencePath: persist } : {}),
   })
   const db = await mf.getD1Database('DB')
-  const sql = readFileSync(`${root}migrations/0001_init.sql`, 'utf8').replace(/--.*$/gm, '')
+  // Every migration in order, once (a persisted D1 already has them).
   const applied = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'calls'").first()
-  if (!applied) for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run()
+  if (!applied) {
+    for (const f of readdirSync(`${root}migrations`).filter((n) => n.endsWith('.sql')).sort()) {
+      const sql = readFileSync(`${root}migrations/${f}`, 'utf8').replace(/--.*$/gm, '')
+      for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run()
+    }
+  }
   const base = 'http://callbridge.test'
   const fetchW = (path, init) => mf.dispatchFetch(base + path, init)
   return { mf, db, mocks, fetch: fetchW, base }
@@ -193,7 +217,7 @@ export async function cronUntilSettled(t, token, ref, n = 40) {
 export const sfLog = async (t, ref) => (await t.db.prepare('SELECT op, sobject, record_id, payload, dry_run FROM sf_log WHERE client_ref = ? ORDER BY seq').bind(ref).all()).results.map((r) => ({ ...r, payload: JSON.parse(r.payload) }))
 
 /** Salesforce in tests: reads on against the mocked instance, writes in dry-run unless a test says otherwise. */
-export const SF_BINDINGS = { SF_READS: 'on', SF_INSTANCE_URL: 'https://welisa.my.salesforce.com', SF_ACCESS_TOKEN: 'test-sf-token' }
+export const SF_BINDINGS = { SF_READS: 'on', SF_INSTANCE_URL: 'https://welisa.my.salesforce.com', SF_REFRESH_TOKEN: 'test-refresh-token-0123456789' }
 
 export const REF = '6F1B3C2A-1111-4222-8333-944455556666'
 export const FIELDS = { client_ref: REF, phone_number: '+31 6 1234 5678', direction: 'Outbound', started_at: '2026-12-01T10:15:00+01:00', salesforce_id: '003000000000001AAA', salesforce_type: 'Contact' }

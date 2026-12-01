@@ -13,9 +13,11 @@
 // stores the full payload in D1 table sf_log (shown on the status page) and returns a fake DRYRUN-<sobject>-<n> id. The
 // console line names only the operation, object and field names, never field values (customer data).
 //
-// Reads (contact lookup, overdue tasks) go through createSalesforce(env). Phase 1 builds no live auth: the client needs
-// SF_INSTANCE_URL plus SF_ACCESS_TOKEN (a short-lived token, for local tests only). Phase 2 replaces token() with the
-// chosen auth (see the phase-1 report).
+// Reads (contact lookup, overdue tasks) and live writes go through createSalesforce(env). Auth (phase 2, Kiran's choice
+// of 2026-12-01): a refresh token from a Salesforce CLI login (connected app PlatformCLI, no client secret), secret
+// SF_REFRESH_TOKEN, exchanged at <SF_LOGIN_URL or SF_INSTANCE_URL>/services/oauth2/token for an access token. Measured
+// on 2026-12-01 (reports/2026-12-01-callbridge-sf-auth.md): the answer has no new refresh token (no rotation) and no
+// expires_in, so the access token is cached for SF_TOKEN_TTL_SECONDS (default 1800) and refreshed once on a 401.
 
 import { isSfId, nowIso } from './util.js'
 
@@ -38,29 +40,101 @@ export class SalesforceError extends Error {
   }
 }
 
-function token(env) {
-  const t = String(env.SF_ACCESS_TOKEN ?? '').trim()
-  if (!t) throw new SalesforceError('Salesforce-authenticatie is nog niet ingesteld (fase 2).', false)
-  return t
+// ---------- the access token ----------
+
+export const CLIENT_ID = 'PlatformCLI'
+export const LOGIN_REVOKED = 'De Salesforce-login van de Worker is ingetrokken of verlopen. Kiran moet opnieuw inloggen: voer worker/scripts/sf-login-worker.sh uit, dat zet een nieuw SF_REFRESH_TOKEN.'
+const SF_HOST = /^https:\/\/[a-z0-9.-]+\.salesforce\.com$/
+const DEFAULT_TTL_S = 1800
+
+/** The cached access token of this isolate: { token, instanceUrl, expiresAt, key } or null. key: which refresh token. */
+let cached = null
+let inflight = null
+
+const baseOf = (u) => String(u ?? '').trim().replace(/\/+$/, '')
+
+/** The status page's banner: set when the refresh token is refused, cleared on the next good exchange. Best effort. */
+async function noteAuth(env, error) {
+  try {
+    if (error) await env.DB.prepare("INSERT INTO state (key, value, at) VALUES ('sf_auth_error', ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at").bind(error, nowIso()).run()
+    else await env.DB.prepare("DELETE FROM state WHERE key = 'sf_auth_error'").run()
+  } catch {
+    // The call that needed Salesforce carries the same message.
+  }
+}
+
+/** The Salesforce login problem to show on the status page: { value, at } or null. */
+export async function authProblem(env) {
+  try {
+    return (await env.DB.prepare("SELECT value, at FROM state WHERE key = 'sf_auth_error'").first()) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** One exchange of SF_REFRESH_TOKEN for an access token. The token never reaches an error or a log line. */
+async function exchange(env) {
+  const refresh = String(env.SF_REFRESH_TOKEN ?? '').trim()
+  if (!refresh) throw new SalesforceError('SF_REFRESH_TOKEN ontbreekt. Kiran moet de Worker-login zetten met worker/scripts/sf-login-worker.sh.', false)
+  const login = baseOf(env.SF_LOGIN_URL) || baseOf(env.SF_INSTANCE_URL)
+  if (!SF_HOST.test(login)) throw new SalesforceError('SF_INSTANCE_URL (of SF_LOGIN_URL) ontbreekt of is ongeldig.', false)
+  let res
+  try {
+    res = await fetch(`${login}/services/oauth2/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: refresh }).toString(),
+    })
+  } catch {
+    throw new SalesforceError('De Salesforce-login is niet bereikbaar.')
+  }
+  const data = await res.json().catch(() => null)
+  if (res.status >= 500 || res.status === 429) throw new SalesforceError('De Salesforce-login gaf geen antwoord.')
+  if (!res.ok) {
+    if (data?.error === 'invalid_grant') {
+      await noteAuth(env, LOGIN_REVOKED)
+      throw Object.assign(new SalesforceError(LOGIN_REVOKED, false), { code: 'login_revoked' })
+    }
+    throw new SalesforceError(`De Salesforce-login weigert de Worker (${String(data?.error ?? res.status).slice(0, 60)}).`, false)
+  }
+  const instanceUrl = baseOf(data?.instance_url) || baseOf(env.SF_INSTANCE_URL)
+  if (typeof data?.access_token !== 'string' || !data.access_token || !SF_HOST.test(instanceUrl)) throw new SalesforceError('De Salesforce-login gaf een onbruikbaar antwoord.')
+  await noteAuth(env, null)
+  const ttl = Number(env.SF_TOKEN_TTL_SECONDS) > 0 ? Number(env.SF_TOKEN_TTL_SECONDS) : DEFAULT_TTL_S
+  return { token: data.access_token, instanceUrl, expiresAt: Date.now() + ttl * 1000, key: refresh.slice(-12) }
+}
+
+/** An access token: the cached one while valid and for the same refresh token, else one new exchange per isolate. */
+export async function accessToken(env, { fresh = false } = {}) {
+  const key = String(env.SF_REFRESH_TOKEN ?? '').trim().slice(-12)
+  if (!fresh && cached && cached.key === key && cached.expiresAt > Date.now()) return cached
+  if (fresh) cached = null
+  inflight ??= exchange(env).finally(() => {
+    inflight = null
+  })
+  cached = await inflight
+  return cached
 }
 
 export function createSalesforce(env) {
-  const base = String(env.SF_INSTANCE_URL ?? '').replace(/\/+$/, '')
-  async function call(method, path, body) {
-    if (!/^https:\/\/[a-z0-9.-]+\.salesforce\.com$/.test(base)) throw new SalesforceError('SF_INSTANCE_URL ontbreekt of is ongeldig.', false)
-    let res
+  async function send(auth, method, path, body) {
     try {
-      res = await fetch(`${base}/services/data/${API_VERSION}${path}`, {
+      return await fetch(`${auth.instanceUrl}/services/data/${API_VERSION}${path}`, {
         method,
-        headers: { authorization: `Bearer ${token(env)}`, 'content-type': 'application/json', accept: 'application/json' },
+        headers: { authorization: `Bearer ${auth.token}`, 'content-type': 'application/json', accept: 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
     } catch {
       throw new SalesforceError('Salesforce gaf geen antwoord.')
     }
+  }
+  async function call(method, path, body) {
+    let res = await send(await accessToken(env), method, path, body)
+    // An expired or revoked session: one new access token, one more try.
+    if (res.status === 401) res = await send(await accessToken(env, { fresh: true }), method, path, body)
     if (res.status === 204) return null
     const data = await res.json().catch(() => null)
-    if (res.status === 401) throw new SalesforceError('Salesforce weigert de sessie.', false)
+    if (res.status === 401) throw new SalesforceError('Salesforce weigert de sessie, ook met een nieuw access token.', false)
     if (res.status >= 500 || res.status === 429) throw new SalesforceError('Salesforce gaf geen antwoord.')
     if (!res.ok) {
       const first = Array.isArray(data) ? data[0] : data

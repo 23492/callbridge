@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { cronUntilSettled, FIELDS, getCallJson, pairClient, REF, SF_BINDINGS, sfLog, start, upload } from './helpers.mjs'
 import { SUMMARY_PROMPT, ACTION_EXTRACT_PROMPT } from '../src/prompts.js'
 
-const isSfWrite = (c) => c.host === 'welisa.my.salesforce.com' && c.method !== 'GET'
+// A write is any non-GET to the data API; the POST to the OAuth token endpoint is a login, not a write.
+const isSfWrite = (c) => c.host === 'welisa.my.salesforce.com' && c.method !== 'GET' && !c.url.includes('/services/oauth2/token')
 
 test('upload -> transcript -> summary -> dry-run Salesforce log, nothing written to Salesforce', async () => {
   const t = await start({ bindings: SF_BINDINGS })
@@ -83,7 +84,7 @@ test('upload -> transcript -> summary -> dry-run Salesforce log, nothing written
 })
 
 test('negative: dry-run with Salesforce reads off contacts Salesforce not at all', async () => {
-  const t = await start({ bindings: { SF_INSTANCE_URL: 'https://welisa.my.salesforce.com', SF_ACCESS_TOKEN: 'test-sf-token' } })
+  const t = await start({ bindings: { SF_INSTANCE_URL: 'https://welisa.my.salesforce.com', SF_REFRESH_TOKEN: 'test-refresh-token-0123456789' } })
   try {
     const token = await pairClient(t)
     await upload(t, token, { ...FIELDS, salesforce_id: '001000000000001AAA', salesforce_type: 'Account' })

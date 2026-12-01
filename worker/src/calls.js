@@ -235,7 +235,7 @@ async function register(env, ctx, { ref, fields, file, key, sha256 }) {
     await dropAudio()
     if (e instanceof ContactError) return fail(422, 'not_found', LINES.noRecord)
     console.warn(`callbridge contact lookup failed: ${e?.name ?? 'error'}`)
-    return fail(503, 'salesforce', LINES.salesforce)
+    return fail(503, 'salesforce', e?.code === 'login_revoked' ? e.message : LINES.salesforce)
   }
   const contact = found.contact
   const target = targetOf(contact)
@@ -307,7 +307,7 @@ export async function reprocessCall(env, ctx, ref) {
     found = await resolveContact(env, createSalesforce(env), { salesforceId: row.sf_id, salesforceType: row.sf_type, phone: row.phone })
   } catch (e) {
     if (e instanceof ContactError) return { status: 422, body: { error: { code: 'not_found', message: LINES.noRecord } } }
-    return { status: 503, body: { error: { code: 'salesforce', message: LINES.salesforce } } }
+    return { status: 503, body: { error: { code: 'salesforce', message: e?.code === 'login_revoked' ? e.message : LINES.salesforce } } }
   }
   // An unchecked pick never replaces a contact that was already checked.
   const old = parseJson(row.contact)

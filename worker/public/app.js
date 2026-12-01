@@ -56,6 +56,7 @@ async function list() {
       <div class="actions"><button class="btn-outline" id="refresh">Vernieuwen</button></div>
     </div>
     <div class="stack">
+      ${o.sfAuthError ? `<section class="card" data-component="salesforce-login"><header><h2>Salesforce-login</h2></header><section><span class="tui-status" data-state="actie">${esc(o.sfAuthError.value)}</span><p class="muted">Gemeld op ${esc(when(o.sfAuthError.at))}.</p></section></section>` : ''}
       <section class="card" data-component="gesprekken">
         <header><h2>Laatste 100 gesprekken</h2></header>
         <section class="calls-wrap">

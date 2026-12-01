@@ -10,7 +10,7 @@ import { makePairCode, pairedCount, requireUser, revokeAll } from './access.js'
 import { callView, fail, getCall, reprocessable, reprocessCall, retryCall, statusOf, v1, VERSION } from './calls.js'
 import { receiveFlag } from './flag.js'
 import { tick } from './pipeline.js'
-import { dryRun, readsOn } from './salesforce.js'
+import { authProblem, dryRun, readsOn } from './salesforce.js'
 import { HttpError, isClientRef, json, parseJson } from './util.js'
 
 const V1 = /^\/(?:cockpit\/)?api\/callbridge\/v1\/(.*)$/
@@ -41,7 +41,7 @@ async function api(request, env, ctx, path) {
   const method = request.method
   if (path === 'overview' && method === 'GET') {
     const rows = (await env.DB.prepare('SELECT * FROM calls ORDER BY created_at DESC LIMIT 100').all()).results ?? []
-    return json(200, { version: VERSION, switch: env.CALLBRIDGE_SWITCH === 'live' ? 'live' : 'off', dryRun: dryRun(env), reads: readsOn(env), paired: await pairedCount(env), calls: rows.map(listItem) })
+    return json(200, { version: VERSION, switch: env.CALLBRIDGE_SWITCH === 'live' ? 'live' : 'off', dryRun: dryRun(env), reads: readsOn(env), sfAuthError: await authProblem(env), paired: await pairedCount(env), calls: rows.map(listItem) })
   }
   const rp = /^calls\/([^/]+)\/reprocess$/.exec(path)
   if (rp && isClientRef(rp[1]) && method === 'POST') {
