@@ -1,0 +1,6 @@
+# Kopieer naar .dev.vars (gitignored) voor wrangler dev. Echte keys horen hier alleen lokaal.
+DEV_SKIP_ACCESS=true
+CALLBRIDGE_SWITCH=live
+ASSEMBLYAI_API_KEY=
+GEMINI_API_KEY=
+FLAG_WEBHOOK_URL=

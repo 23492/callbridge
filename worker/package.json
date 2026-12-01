@@ -1,0 +1,10 @@
+{
+  "name": "callbridge-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply callbridge --local",
+    "test": "vitest run"
+  }
+}

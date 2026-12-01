@@ -1,0 +1,52 @@
+# CallBridge-Worker: neemt de rol van de DSH-cockpit over voor CallBridge (v3-lijn).
+# Contract: ../docs/worker-contract.md. Fase 1: alleen lokaal (wrangler dev), niet deployen.
+#
+# Secrets staan NOOIT in dit bestand. Zet ze bij deploy via stdin met `wrangler secret put <NAAM>`:
+#   ASSEMBLYAI_API_KEY, GEMINI_API_KEY, FLAG_WEBHOOK_URL
+#   en later, na de keuze voor Salesforce-auth, de bijbehorende Salesforce-secrets (zie het fase-1-rapport).
+# Lokaal staan dev-waarden in .dev.vars (gitignored); zie .dev.vars.example.
+
+name = "callbridge-worker"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+# Alleen bereikbaar via de eigen host achter Cloudflare Access; geen workers.dev- of preview-URL.
+workers_dev = false
+preview_urls = false
+
+# PLACEHOLDER: de host komt pas bij deploy (handoff in het fase-1-rapport).
+# routes = [{ pattern = "callbridge.example.invalid", custom_domain = true }]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "callbridge"
+# PLACEHOLDER: de database_id uit `wrangler d1 create callbridge` (geen geheim).
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "callbridge-audio"
+
+# Elke minuut: lopende gesprekken een stap verder (AssemblyAI pollen, samenvatten, Salesforce).
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+# 'live' of 'off'. Uit: POST calls antwoordt 503 switch_off en CallBridge gebruikt zijn lokale route.
+CALLBRIDGE_SWITCH = "off"
+# Salesforce-writes alleen loggen. Alleen de exacte waarde "false" schrijft echt (fase 2, na Kirans akkoord).
+SF_DRY_RUN = "true"
+# Salesforce lezen (contact zoeken, open taken). Fase 1: uit, want de auth is nog niet gekozen.
+SF_READS = "off"
+GEMINI_MODEL = "gemini-3-flash-preview"
+# Cloudflare Access (geen geheimen). PLACEHOLDERS tot de Access-applicatie bestaat.
+ALLOWED_EMAIL = "kiran.knoppert@welisa.com"
+ACCESS_TEAM_DOMAIN = "knoppsmart.cloudflareaccess.com"
+ACCESS_AUD = "PLACEHOLDER-access-aud"
+# Optioneel: de client-id van een Access service token voor CallBridge, als dat later de browserlogin vervangt.
+CALLBRIDGE_ACCESS_CLIENT_ID = ""
