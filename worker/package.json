@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "db:migrate:local": "wrangler d1 migrations apply callbridge --local",
-    "test": "python3 -I scripts/gen-prompts.py --check && node --test --test-isolation=none --test-concurrency=1 'test/*.test.mjs'",
+    "test": "python3 -I scripts/gen-prompts.py --check && scripts/test-scripts.sh && node --test --test-isolation=none --test-concurrency=1 'test/*.test.mjs'",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

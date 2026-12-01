@@ -1,9 +1,9 @@
 # CallBridge-Worker: neemt de rol van de DSH-cockpit over voor CallBridge (v3-lijn).
-# Contract: ../docs/worker-contract.md. Fase 1: alleen lokaal (wrangler dev), niet deployen.
+# Contract: ../docs/worker-contract.md. Deploy: scripts/deploy-worker.sh (zie README.md voor de volgorde).
 #
-# Secrets staan NOOIT in dit bestand. Zet ze bij deploy via stdin met `wrangler secret put <NAAM>`:
+# Secrets staan NOOIT in dit bestand. Ze gaan via stdin naar `wrangler secret put <NAAM>`:
 #   ASSEMBLYAI_API_KEY, GEMINI_API_KEY, FLAG_WEBHOOK_URL
-#   en later, na de keuze voor Salesforce-auth, de bijbehorende Salesforce-secrets (zie het fase-1-rapport).
+#   SF_REFRESH_TOKEN (alleen via scripts/sf-login-worker.sh; het token komt nooit op het scherm)
 # Lokaal staan dev-waarden in .dev.vars (gitignored); zie .dev.vars.example.
 
 name = "callbridge-worker"
@@ -13,8 +13,9 @@ compatibility_date = "2026-11-01"
 workers_dev = false
 preview_urls = false
 
-# PLACEHOLDER: de host komt pas bij deploy (handoff in het fase-1-rapport).
-# routes = [{ pattern = "callbridge.example.invalid", custom_domain = true }]
+# De eigen host, achter een Cloudflare Access-applicatie (alleen Kiran). Access maakt een agent via de Cloudflare-MCP,
+# niet dit bestand of het deployscript.
+routes = [{ pattern = "callbridge.knoppsmart.com", custom_domain = true }]
 
 [assets]
 directory = "./public"
@@ -24,7 +25,7 @@ run_worker_first = true
 [[d1_databases]]
 binding = "DB"
 database_name = "callbridge"
-# PLACEHOLDER: de database_id uit `wrangler d1 create callbridge` (geen geheim).
+# PLACEHOLDER: de database_id uit `wrangler d1 create callbridge` (geen geheim). scripts/deploy-worker.sh vult hem in.
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
@@ -41,10 +42,15 @@ crons = ["* * * * *"]
 CALLBRIDGE_SWITCH = "off"
 # Salesforce-writes alleen loggen. Alleen de exacte waarde "false" schrijft echt (fase 2, na Kirans akkoord).
 SF_DRY_RUN = "true"
-# Salesforce lezen (contact zoeken, open taken). Fase 1: uit, want de auth is nog niet gekozen.
-SF_READS = "off"
+# Salesforce lezen (contact controleren en zoeken, open taken). Aan sinds fase 2: de Worker logt in met SF_REFRESH_TOKEN.
+SF_READS = "on"
+# De org (geen geheim). Het token-endpoint is <SF_LOGIN_URL of SF_INSTANCE_URL>/services/oauth2/token.
+SF_INSTANCE_URL = "https://welisa.my.salesforce.com"
+# Hoe lang een access token hergebruikt wordt; Salesforce geeft geen verlooptijd mee. Bij een 401 haalt de Worker eerder een nieuw.
+SF_TOKEN_TTL_SECONDS = "1800"
 GEMINI_MODEL = "gemini-3-flash-preview"
-# Cloudflare Access (geen geheimen). PLACEHOLDERS tot de Access-applicatie bestaat.
+# Cloudflare Access (geen geheimen). ACCESS_AUD is een PLACEHOLDER tot de Access-applicatie bestaat; scripts/deploy-worker.sh
+# vult hem in vanuit de omgevingsvariabele ACCESS_AUD.
 ALLOWED_EMAIL = "kiran.knoppert@welisa.com"
 ACCESS_TEAM_DOMAIN = "knoppsmart.cloudflareaccess.com"
 ACCESS_AUD = "PLACEHOLDER-access-aud"
