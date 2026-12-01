@@ -495,6 +495,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             let item = NSMenuItem(title: reason.menuTitle, action: action, keyEquivalent: "")
             item.target = self
             menu.addItem(item)
+            if reason == .needsAccessKey {
+                // A fix on the server side (policy, Worker var) needs no new key: try again now.
+                let retry = NSMenuItem(title: "Nu opnieuw proberen", action: #selector(retryAccessNow), keyEquivalent: "")
+                retry.target = self
+                menu.addItem(retry)
+            }
             menu.addItem(NSMenuItem.separator())
         }
 
@@ -551,6 +557,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     /// "Koppel opnieuw" and "Access-sleutel": pairing and the Access key live in Settings (D-07).
     @objc func openDSHSettings() {
         showSettings()
+    }
+
+    /// "Nu opnieuw proberen" under the Access-key pause.
+    @objc func retryAccessNow() {
+        dshQueue.retryAccessNow()
     }
 
     /// "CallBridge-server niet bereikbaar" / "neemt nog geen opnames aan": try now instead of waiting.

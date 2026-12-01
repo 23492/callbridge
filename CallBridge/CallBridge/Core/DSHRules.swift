@@ -36,13 +36,27 @@ func pauseReason(for outcome: DSHOutcome) -> DSHPauseReason? {
     }
 }
 
-/// The Access-key pause (D-07 for the service token): paused while a half of the token is
-/// missing, or while the stored secret is the one Access refused. A new secret in the
-/// Keychain clears it, so a fix in Settings resumes the queue without a relaunch.
-func accessKeyPaused(clientId: String?, clientSecret: String?, refusedSecret: String?) -> Bool {
+/// What Access refused, kept in memory only: the Client ID and secret that were sent, and when.
+struct AccessRefusal: Equatable {
+    let clientId: String?
+    let clientSecret: String?
+    let at: Date
+}
+
+/// After an Access refusal the same token is tried again at most this often, so a fix on the
+/// server side (a missing Service Auth policy, CALLBRIDGE_ACCESS_CLIENT_ID not yet deployed)
+/// resumes the queue by itself, without a relaunch.
+let accessRecheckInterval: TimeInterval = 300
+
+/// The Access-key pause (D-07 for the service token). Paused while a half of the token is
+/// missing. After a refusal: a different Client ID or secret (fixed in Settings) is tried at
+/// once; the same pair waits until accessRecheckInterval has passed. The menu item
+/// "Nu opnieuw proberen" clears the refusal for an immediate try.
+func accessKeyPaused(clientId: String?, clientSecret: String?, refusal: AccessRefusal?, now: Date) -> Bool {
     guard accessHeaders(clientId: clientId, clientSecret: clientSecret) != nil else { return true }
-    guard let refused = refusedSecret else { return false }
-    return refused == clientSecret
+    guard let refusal = refusal else { return false }
+    if refusal.clientId != clientId || refusal.clientSecret != clientSecret { return false }
+    return now.timeIntervalSince(refusal.at) < accessRecheckInterval
 }
 
 /// Wait before the next try (D-13): 5 s, 30 s, then 5 minutes for every later attempt.

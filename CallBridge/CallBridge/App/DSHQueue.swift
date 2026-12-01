@@ -34,7 +34,7 @@ final class DSHQueue {
             } else {
                 notifiedPause = nil
                 unauthorizedToken = nil
-                refusedAccessSecret = nil
+                accessRefusal = nil
             }
             updateHealthTimer()
             onPauseChange?(pauseReason)
@@ -49,9 +49,10 @@ final class DSHQueue {
     /// The Access service token, cached from the Keychain by reloadToken(). Never logged.
     private var accessClientId: String?
     private var accessClientSecret: String?
-    /// The secret Access refused, in memory only: needsAccessKey clears once the Keychain
-    /// holds a different one (accessKeyPaused in Core/DSHRules.swift).
-    private var refusedAccessSecret: String?
+    /// What Access refused, in memory only (accessKeyPaused in Core/DSHRules.swift): a
+    /// different Client ID or secret clears needsAccessKey at once, the same pair after
+    /// accessRecheckInterval, and "Nu opnieuw proberen" at once.
+    private var accessRefusal: AccessRefusal?
     /// GET health every 300 s, only while paused for unreachable or switchOff (D-11, D-21).
     private var healthTimer: Timer?
     private var healthInFlight = false
@@ -94,7 +95,7 @@ final class DSHQueue {
                 self.tokenLoaded = true
                 if token != nil, token != self.unauthorizedToken, self.pauseReason == .needsPairing { self.pauseReason = nil }
                 if self.pauseReason == .needsAccessKey,
-                   !accessKeyPaused(clientId: accessId, clientSecret: accessSecret, refusedSecret: self.refusedAccessSecret) {
+                   !accessKeyPaused(clientId: accessId, clientSecret: accessSecret, refusal: self.accessRefusal, now: Date()) {
                     self.pauseReason = nil
                 }
                 debugLog("DSHQueue: client token \(token == nil ? "absent" : "present")")
@@ -125,8 +126,24 @@ final class DSHQueue {
     private func setPause(for outcome: DSHOutcome, token: String?) {
         guard let reason = queuePauseReason(for: outcome) else { return }
         if reason == .needsPairing { unauthorizedToken = token }
-        if reason == .needsAccessKey { refusedAccessSecret = accessClientSecret }
+        if reason == .needsAccessKey {
+            accessRefusal = AccessRefusal(clientId: accessClientId, clientSecret: accessClientSecret, at: Date())
+        }
         pauseReason = reason
+    }
+
+    /// "Nu opnieuw proberen" under the Access-key pause: forget the refusal and try now, for
+    /// example right after a fix on the server side. Reloads the Keychain first, so a key
+    /// saved in Settings a moment ago is used.
+    func retryAccessNow() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        accessRefusal = nil
+        reloadToken { [weak self] in
+            guard let self = self else { return }
+            if self.pauseReason == .needsAccessKey { self.pauseReason = nil }
+            self.kick()
+            self.pollNow()
+        }
     }
 
     // MARK: - Health Probe
@@ -134,7 +151,8 @@ final class DSHQueue {
     /// Runs the 300 s health timer only while the queue waits on the Worker itself
     /// (unreachable or switchOff) and stops it for every other state.
     private func updateHealthTimer() {
-        let probing = pauseReason == .unreachable || pauseReason == .switchOff
+        // Also while waiting on the Access key: a fix on the server side then resumes by itself.
+        let probing = pauseReason == .unreachable || pauseReason == .switchOff || pauseReason == .needsAccessKey
         if probing {
             guard healthTimer == nil else { return }
             healthTimer = Timer.scheduledTimer(withTimeInterval: DSHQueue.healthProbeInterval, repeats: true) { [weak self] _ in
@@ -177,7 +195,9 @@ final class DSHQueue {
                     if health?.switch == "off" {
                         self.pauseReason = .switchOff
                     } else if health?.switch == "live" {
-                        if self.pauseReason == .unreachable || self.pauseReason == .switchOff { self.pauseReason = nil }
+                        // Access let the probe through, so a stored refusal is stale.
+                        self.accessRefusal = nil
+                        if self.pauseReason == .unreachable || self.pauseReason == .switchOff || self.pauseReason == .needsAccessKey { self.pauseReason = nil }
                         self.kick()
                         self.pollNow()
                     }
@@ -223,7 +243,7 @@ final class DSHQueue {
         // 3. Access service token: missing, or the one Access refused, pauses; a new secret in
         //    Settings clears it at the next kick. Nothing is sent and no attempt is counted
         //    while waiting for Kiran (D-13).
-        if accessKeyPaused(clientId: accessClientId, clientSecret: accessClientSecret, refusedSecret: refusedAccessSecret) {
+        if accessKeyPaused(clientId: accessClientId, clientSecret: accessClientSecret, refusal: accessRefusal, now: Date()) {
             pauseReason = .needsAccessKey
             return
         }
@@ -651,7 +671,14 @@ final class DSHQueue {
                 fail(id, message: "Dubbele opname niet gevonden op de CallBridge-server")
                 return
             }
-            // D-17b: the Worker lost the record; upload again with the same client_ref.
+            // A session the server was already writing to Salesforce is never re-uploaded by
+            // itself: a Task may exist (actionAfterNotFound in Core/DSHSession.swift).
+            if actionAfterNotFound(stage: current.stage) == .holdForCheck {
+                debugLog("DSHQueue: poll \(id) -> notFound while logging, held for a check")
+                fail(id, message: notFoundWhileLoggingMessage)
+                return
+            }
+            // D-17b: the server lost the record; upload again with the same client_ref.
             debugLog("DSHQueue: poll \(id) -> notFound, re-uploading")
             app.updateSession(id) {
                 $0.dshAccepted = false

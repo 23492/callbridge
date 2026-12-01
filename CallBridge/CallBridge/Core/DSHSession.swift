@@ -56,6 +56,30 @@ func cockpitStepLabel(status: String, step: String?) -> String {
     }
 }
 
+// MARK: - 404 While Polling
+
+/// What the poller does when the server answers 404 for a session it had accepted (D-17b).
+enum NotFoundAction: Equatable {
+    /// Upload again with the same client_ref: nothing can have reached Salesforce yet.
+    case reupload
+    /// Stop and ask Kiran: the server was already writing to Salesforce for this session,
+    /// so a call Task may exist that the app never heard about. An automatic re-upload
+    /// could log the call a second time.
+    case holdForCheck
+}
+
+/// D-17b with one exception: a session in .logging (server status "writing") is never
+/// re-uploaded by itself. This matters after the switch from the cockpit to the Worker: the
+/// Worker does not know cockpit sessions and answers 404, and a cockpit session that was
+/// writing when the cockpit stopped on 29-11 may already have its Task. A manual "Opnieuw
+/// proberen" after Kiran checked Salesforce still re-uploads (DSHQueue.reupload).
+func actionAfterNotFound(stage: SessionStage) -> NotFoundAction {
+    stage == .logging ? .holdForCheck : .reupload
+}
+
+/// Shown for .holdForCheck; the recording stays.
+let notFoundWhileLoggingMessage = "De server kent dit gesprek niet meer terwijl het al naar Salesforce ging. Kijk in Salesforce of de call er al staat; zo niet, kies Opnieuw proberen."
+
 // MARK: - DSH Poll Interval
 
 /// D-18: poll interval while an accepted DSH session is uploading, transcribing or logging.
@@ -88,7 +112,7 @@ func hasPendingDSHWork(_ records: [SessionRecord]) -> Bool {
 // MARK: - DSH Settings
 
 /// UserDefaults key of the "Verwerken via de CallBridge-server" toggle (default on). A new key
-/// on purpose: the old "dshEnabled" belonged to the Worker route, and a Mac that switched
+/// on purpose: the old "dshEnabled" belonged to the cockpit route (3.0.0-beta.1), and a Mac that switched
 /// it off to keep calls out of the stopped Worker must start on the Worker route again.
 let dshEnabledDefaultsKey = "workerRouteEnabled"
 /// D-26: hidden debug setting that sends sessions to the Worker test routes.

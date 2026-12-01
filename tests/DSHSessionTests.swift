@@ -79,7 +79,7 @@ check(requiredCredentialKeys(dshEnabled: true) == ["SF_USERNAME", "SF_PASSWORD",
 check(requiredCredentialKeys(dshEnabled: false) == ["ASSEMBLYAI_API_KEY", "GEMINI_API_KEY", "SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_DOMAIN"], "DSH off needs all six keys in the current order")
 
 // Settings keys and the DSH toggle (D-06, D-26)
-check(dshEnabledDefaultsKey == "dshEnabled", "dshEnabled defaults key")
+check(dshEnabledDefaultsKey == "workerRouteEnabled", "Worker route defaults key (new in 3.0.1)")
 check(dshUseTestRoutesDefaultsKey == "dshUseTestRoutes", "dshUseTestRoutes defaults key")
 check(dshTestScenarioDefaultsKey == "dshTestScenario", "dshTestScenario defaults key")
 let suiteName = "callbridge-tests-\(UUID().uuidString)"

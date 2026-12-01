@@ -68,7 +68,7 @@ class SettingsViewModel: ObservableObject {
     }
 
     /// Stores the Access service token in the Keychain and lets the queue resume. A new
-    /// secret clears an Access-key pause (accessKeyPaused in Core/DSHRules.swift).
+    /// Client ID or secret clears an Access-key pause (accessKeyPaused in Core/DSHRules.swift).
     func saveAccessKey() {
         let id = accessClientId.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = accessClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -41,11 +41,25 @@ check(!DSHPauseReason.needsAccessKey.countsAttempt, "the Access-key pause counts
 check(DSHPauseReason.needsAccessKey.menuTitle == "Access-sleutel ontbreekt of klopt niet (Instellingen)", "menu line for the Access-key pause")
 
 // When the pause holds and when it clears (Settings saves a new secret).
-check(accessKeyPaused(clientId: nil, clientSecret: nil, refusedSecret: nil), "no token -> paused")
-check(accessKeyPaused(clientId: "id", clientSecret: nil, refusedSecret: nil), "half a token -> paused")
-check(!accessKeyPaused(clientId: "id", clientSecret: "a", refusedSecret: nil), "a token, nothing refused -> not paused")
-check(accessKeyPaused(clientId: "id", clientSecret: "a", refusedSecret: "a"), "the refused secret again -> still paused")
-check(!accessKeyPaused(clientId: "id", clientSecret: "b", refusedSecret: "a"), "a new secret -> pause clears")
+let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+let refused = AccessRefusal(clientId: "id", clientSecret: "a", at: t0)
+check(accessKeyPaused(clientId: nil, clientSecret: nil, refusal: nil, now: t0), "no token -> paused")
+check(accessKeyPaused(clientId: "id", clientSecret: nil, refusal: nil, now: t0), "half a token -> paused")
+check(!accessKeyPaused(clientId: "id", clientSecret: "a", refusal: nil, now: t0), "a token, nothing refused -> not paused")
+check(accessKeyPaused(clientId: "id", clientSecret: "a", refusal: refused, now: t0.addingTimeInterval(60)), "the refused pair again within 5 min -> still paused")
+check(!accessKeyPaused(clientId: "id", clientSecret: "b", refusal: refused, now: t0.addingTimeInterval(60)), "a new secret -> tried at once")
+check(!accessKeyPaused(clientId: "id-fixed", clientSecret: "a", refusal: refused, now: t0.addingTimeInterval(60)), "only the Client ID corrected (same secret) -> tried at once")
+check(!accessKeyPaused(clientId: "id", clientSecret: "a", refusal: refused, now: t0.addingTimeInterval(accessRecheckInterval)), "the same pair after 5 min -> tried again (a fix on the server side resumes by itself)")
+check(accessRecheckInterval == 300, "recheck interval is 5 minutes")
+check(accessKeyPaused(clientId: "id", clientSecret: nil, refusal: refused, now: t0.addingTimeInterval(9999)), "half a token stays paused, whatever the time")
+
+// 404 while polling: re-upload, except when the server was already writing to Salesforce.
+check(actionAfterNotFound(stage: .logging) == .holdForCheck, "404 in logging -> hold for a check, never a second Task")
+check(actionAfterNotFound(stage: .transcribing) == .reupload, "404 in transcribing -> re-upload")
+check(actionAfterNotFound(stage: .uploading) == .reupload, "404 in uploading -> re-upload")
+check(actionAfterNotFound(stage: .awaitingAccount) == .reupload, "404 while waiting for an account -> re-upload (nothing was written)")
+check(notFoundWhileLoggingMessage.contains("Salesforce") && notFoundWhileLoggingMessage.contains("Opnieuw proberen"), "the held session tells Kiran to check Salesforce first")
+check(canTransition(from: .logging, to: .failed), "logging -> failed is allowed for the hold")
 
 // The toggle: a new key, so a Mac that switched the cockpit route off starts on the Worker route.
 check(dshEnabledDefaultsKey == "workerRouteEnabled", "toggle key is new")
