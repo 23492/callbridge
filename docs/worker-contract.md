@@ -1,6 +1,6 @@
 # CallBridge-Worker: het callbridge/v1-contract
 
-Status: fase 1, 2026-12-01. De Worker in `worker/` neemt de rol van de DSH-cockpit over en spreekt hetzelfde contract als de cockpit, zodat CallBridge op de v3-lijn alleen een andere host nodig heeft. Dit document beschrijft het contract zoals de app het gebruikt, met per onderdeel de bron. Waar de Worker afwijkt van de cockpit staat dat er expliciet bij.
+Status: fase 2, 2026-12-01 (Salesforce-login gebouwd, nog niet gedeployd). De Worker in `worker/` neemt de rol van de DSH-cockpit over en spreekt hetzelfde contract als de cockpit, zodat CallBridge op de v3-lijn alleen een andere host nodig heeft. Dit document beschrijft het contract zoals de app het gebruikt, met per onderdeel de bron. Waar de Worker afwijkt van de cockpit staat dat er expliciet bij.
 
 Bronnen, afgekort:
 
@@ -71,9 +71,22 @@ Onder `test/`, met dezelfde toegang en client-token als de echte routes. Ze roep
 | `GET test/calls/<client_ref>` | de view, berekend uit de tijd sinds de upload (0-3 s uploading, 3-10 transcribing, 10-18 summarizing, 18-24 writing, daarna done met `00T_TEST…` en `069_TEST…`) |
 | `POST test/calls/<client_ref>/retry` | alleen bij `failed`; herstart de tijdlijn bij de mislukte stap |
 
+## Salesforce-login
+
+Besluit van Kiran op 2026-12-01: de Worker schrijft zelf naar Salesforce, met een refresh token uit een Salesforce CLI-login (connected app `PlatformCLI`, zonder client secret). Gemeten op dezelfde dag (`reports/2026-12-01-callbridge-sf-auth.md`): `grant_type=refresh_token` met `client_id=PlatformCLI` levert een access token en geen nieuw refresh token (geen rotatie).
+
+| Onderdeel | Gedrag | Bron |
+|---|---|---|
+| Secret | `SF_REFRESH_TOKEN`, alleen gezet door `worker/scripts/sf-login-worker.sh` (eigen login met alias `callbridge-worker` in een tijdelijke HOME, via stdin naar `wrangler secret put`, nooit getoond). | `src/salesforce.js` `exchange` |
+| Token-endpoint | `POST <SF_LOGIN_URL of SF_INSTANCE_URL>/services/oauth2/token`, form-encoded `grant_type=refresh_token`, `client_id=PlatformCLI`, `refresh_token`. API-aanroepen gaan naar de `instance_url` uit het antwoord. | `exchange` |
+| Cache | Per isolate, tot `SF_TOKEN_TTL_SECONDS` (standaard 1800 s; Salesforce geeft geen verlooptijd mee) en zolang het refresh token gelijk is. Hooguit één inruil tegelijk. | `accessToken` |
+| 401 van de API | Eén keer een nieuw access token, dan dezelfde aanroep nog één keer. Weer 401: niet-tijdelijke fout. Een 401 betekent dat Salesforce niets uitvoerde, dus de herhaling schrijft niet dubbel. | `createSalesforce` `call` |
+| `invalid_grant` | Het refresh token is ingetrokken of verlopen. Niet-tijdelijk; de statuspagina toont bovenaan "De Salesforce-login van de Worker is ingetrokken of verlopen. Kiran moet opnieuw inloggen: voer worker/scripts/sf-login-worker.sh uit, dat zet een nieuw SF_REFRESH_TOKEN." (D1 `state`, sleutel `sf_auth_error`), tot een volgende inruil slaagt. Een upload krijgt `503 salesforce` met dezelfde zin (de app probeert later opnieuw en bewaart de opname); een gesprek in de write-stap wordt `failed` bij `writing` met retry. | `exchange`, `authProblem`, `index.js` `/api/overview` |
+| Andere fouten | 5xx, 429 of geen verbinding op het token-endpoint: tijdelijk (volgende tik). Een andere 4xx: niet-tijdelijk met de foutcode van Salesforce, nooit met het token. | `exchange` |
+
 ## Wat de Worker in Salesforce zou schrijven
 
-In fase 1 staat dry-run vast aan (`SF_DRY_RUN` is alles behalve exact `false`): er gaat niets naar Salesforce. Elke schrijfactie komt met de volledige payload in D1 `sf_log` en is per gesprek te zien op de statuspagina. Volgorde en velden zijn die van de Python-pijplijn en de cockpit:
+Dry-run staat standaard aan (`SF_DRY_RUN` is alles behalve exact `false`): er gaat niets naar Salesforce. Lezen (`SF_READS=on`, de standaard sinds fase 2) logt wel in en doet GET-verzoeken; de POST naar het token-endpoint is een login, geen write. Elke schrijfactie komt met de volledige payload in D1 `sf_log` en is per gesprek te zien op de statuspagina. Volgorde en velden zijn die van de Python-pijplijn en de cockpit:
 
 | Stap | Record | Velden | Bron |
 |---|---|---|---|
