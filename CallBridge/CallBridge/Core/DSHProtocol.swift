@@ -1,8 +1,11 @@
 import Foundation
 
-// MARK: - Cockpit Protocol
+// MARK: - CallBridge-Worker Protocol
 
-/// The `error` object of the cockpit envelope. `message` is a fixed Dutch line that
+// The callbridge/v1 contract (docs/worker-contract.md). The types keep their Cockpit* names
+// from v3.0.0-beta.1: the Worker speaks the contract the DSH cockpit spoke; only the host changed.
+
+/// The `error` object of the Worker envelope. `message` is a fixed Dutch line that
 /// CallBridge may show as is (D-14).
 struct CockpitError: Decodable {
     let code: String
@@ -10,7 +13,7 @@ struct CockpitError: Decodable {
 }
 
 /// The call record view of `POST calls` and `GET calls/<client_ref>`. Property names
-/// equal the cockpit's camelCase JSON keys; contact and account are not decoded.
+/// equal the Worker's camelCase JSON keys; contact and account are not decoded.
 struct CockpitCall: Decodable, Equatable {
     let id: String?
     let clientRef: String?
@@ -39,7 +42,7 @@ struct CockpitHealth: Decodable {
     let test: Bool?
 }
 
-/// `GET test/echo`: which credentials and headers reached the cockpit.
+/// `GET test/echo`: which credentials and headers reached the Worker.
 struct CockpitEcho: Decodable {
     let hasOrigin: Bool
     let hasCookie: Bool
@@ -48,7 +51,7 @@ struct CockpitEcho: Decodable {
     let test: Bool?
 }
 
-/// The cockpit envelope `{ ok, data | error, at }` (plus `test` on the test routes).
+/// The Worker envelope `{ ok, data | error, at }` (plus `test` on the test routes).
 struct CockpitEnvelope<T: Decodable>: Decodable {
     let ok: Bool
     let data: T?
@@ -67,41 +70,39 @@ func decodeCockpitData<T: Decodable>(_ type: T.Type, from body: Data) -> T? {
 enum DSHOutcome: Equatable {
     /// A 2xx JSON envelope with ok true; the raw body for the typed decode.
     case success(Data)
-    /// Cloudflare Access let the request through without a valid sign-in: pause, "Log in bij DSH".
+    /// Cloudflare Access refused the request (service token missing or refused): pause until it is fixed.
     case accessMissing
     /// The client token was revoked or is unknown: pause, "Koppel opnieuw".
     case unauthorized
-    /// Switch `callbridge` is off in the cockpit: keep the recording, use the local pipeline.
+    /// The Worker takes no calls yet (CALLBRIDGE_SWITCH off): keep the recording, retry later.
     case switchOff
     /// Network trouble or a 5xx: try again later with the same client_ref.
     case retryable(String)
-    /// The cockpit refused this request; the message is shown as is.
+    /// The Worker refused this request; the message is shown as is.
     case rejected(code: String, message: String)
-    /// The client_ref is unknown to the cockpit.
+    /// The client_ref is unknown to the Worker.
     case notFound
     /// The request does not fit the record's state (retry on a record that did not fail).
     case conflict
-    /// The cloudflared binary is not installed: no request was sent.
-    case cloudflaredMissing
 }
 
-/// Shown for a Cloudflare HTML 413: the edge refused the body before the cockpit saw it.
-let dshTooLargeMessage = "Opname is te groot voor DSH (max 95 MB). Zet 'Transcriberen via DSH' uit en probeer opnieuw."
+/// Shown for a Cloudflare HTML 413: the edge refused the body before the Worker saw it.
+let dshTooLargeMessage = "Opname is te groot voor de CallBridge-server (max 95 MB). Zet 'Verwerken via de CallBridge-server' uit en probeer opnieuw."
 
 /// Maps one HTTP answer (or a transport error, status nil) to an outcome. Inputs are
 /// plain values so the rules run without URLSession. The order matters: 413 and 5xx
 /// come before the HTML rule, so a Cloudflare error page never reads as a missing
-/// sign-in and a recording is never parked behind a useless "Log in bij DSH".
+/// Access refusal and a recording is never parked behind a useless Access-key pause.
 func classifyDSHResponse(status: Int?, contentType: String?, location: String?, wwwAuthenticate: String?, body: Data?) -> DSHOutcome {
-    guard let status = status else { return .retryable("DSH niet bereikbaar") }
+    guard let status = status else { return .retryable("Server niet bereikbaar") }
     let isJSON = (contentType ?? "").lowercased().split(separator: ";").first?
         .trimmingCharacters(in: .whitespaces) == "application/json"
     let head = body.flatMap { try? JSONDecoder().decode(EnvelopeHead.self, from: $0) }
 
-    // 1. Too large: the cockpit's own message when it answered, else the edge page.
+    // 1. Too large: the Worker's own message when it answered, else the edge page.
     if status == 413 {
         if isJSON, let error = head?.error {
-            return .rejected(code: error.code, message: error.message ?? "Fout van DSH (\(error.code))")
+            return .rejected(code: error.code, message: error.message ?? "Fout van de server (\(error.code))")
         }
         return .rejected(code: "too_large", message: dshTooLargeMessage)
     }
@@ -115,24 +116,24 @@ func classifyDSHResponse(status: Int?, contentType: String?, location: String?, 
     if let auth = wwwAuthenticate, auth.hasPrefix("Cloudflare-Access") {
         return .accessMissing
     }
-    // 4. Server trouble without a cockpit answer (Cloudflare 502, 520-524 pages).
+    // 4. Server trouble without a Worker answer (Cloudflare 502, 520-524 pages).
     if (500...599).contains(status), !isJSON {
-        return .retryable("DSH antwoordt met \(status)")
+        return .retryable("Server antwoordt met \(status)")
     }
     // 5. Any other non-JSON answer is the Access login page or similar (D-03).
     if !isJSON {
         return .accessMissing
     }
-    // 6. The cockpit envelope.
+    // 6. The Worker envelope.
     guard let envelope = head else { return dshBadResponse }
     if (200...299).contains(status) {
         guard envelope.ok, let body = body else { return dshBadResponse }
         return .success(body)
     }
     guard let error = envelope.error else {
-        return (500...599).contains(status) ? .retryable("DSH antwoordt met \(status)") : dshBadResponse
+        return (500...599).contains(status) ? .retryable("Server antwoordt met \(status)") : dshBadResponse
     }
-    let message = error.message ?? "Fout van DSH (\(error.code))"
+    let message = error.message ?? "Fout van de server (\(error.code))"
     switch status {
     case 503 where error.code == "switch_off":
         return .switchOff
@@ -152,17 +153,34 @@ func classifyDSHResponse(status: Int?, contentType: String?, location: String?, 
 }
 
 /// A JSON answer that does not fit the envelope; the recording stays.
-private let dshBadResponse = DSHOutcome.rejected(code: "bad_response", message: "Onverwacht antwoord van DSH")
+private let dshBadResponse = DSHOutcome.rejected(code: "bad_response", message: "Onverwacht antwoord van de server")
 
 // MARK: - Routes
 
-/// The Cloudflare Access application; `cloudflared access token -app=` takes this URL.
-/// dsh2 has a separate Access application for the CallBridge API path (aud 1576035d...),
-/// apart from the one on the site root. A token for the root URL is answered with a 302
-/// on these routes, so the token must be fetched for a URL under the API path.
-let dshAccessApp = "https://dsh2.knoppsmart.com/cockpit/api/callbridge/v1/health"
+/// The CallBridge-Worker: one host behind a Cloudflare Access application of the same name.
+/// The app passes Access with a service token (CF-Access-Client-Id/-Secret from the Keychain),
+/// so no cloudflared binary and no browser login are needed.
+let workerHost = "https://callbridge.knoppsmart.com"
+/// The Cloudflare Access application in front of the Worker (the whole host).
+let dshAccessApp = workerHost
 /// Base of every CallBridge route; paths from dshRoutePath are relative to it.
-let dshAPIBase = "https://dsh2.knoppsmart.com/cockpit/api/callbridge/v1/"
+let dshAPIBase = workerHost + "/api/callbridge/v1/"
+/// Keychain keys of the Access service token. The secret is never logged.
+let accessClientIdKey = "CF_ACCESS_CLIENT_ID"
+let accessClientSecretKey = "CF_ACCESS_CLIENT_SECRET"
+
+/// The headers that pass Cloudflare Access with a service token, or nil when a half is missing.
+func accessHeaders(clientId: String?, clientSecret: String?) -> [String: String]? {
+    let id = (clientId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let secret = (clientSecret ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty, !secret.isEmpty else { return nil }
+    return ["CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret]
+}
+
+/// The status page of one call on the Worker; the "Wacht op account" menu items open it.
+func workerCallPageURL(clientRef: String) -> String {
+    workerHost + "/#/call/" + clientRef
+}
 
 enum DSHRoute: Equatable {
     case pair, health, echo, upload, call(String), retry(String)

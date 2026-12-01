@@ -1,4 +1,4 @@
-// Live checks of the DSH client against the cockpit test routes (D-26).
+// Live checks of the client against the CallBridge-Worker's test routes (D-26).
 // Run via scripts/test-dsh-live.sh on the Mac; never part of scripts/test-core.sh
 // (tests/live/ is outside the tests/*Tests.swift glob). Prints only route names,
 // statuses and booleans, never a token.
@@ -11,7 +11,10 @@ func check(_ cond: Bool, _ name: String) {
 
 let mode = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "all"
 let clientToken = ProcessInfo.processInfo.environment["DSH_CLIENT_TOKEN"] ?? ""
-let client = DSHClient(cloudflared: Cloudflared())
+let env = ProcessInfo.processInfo.environment
+let client = DSHClient(accessCredentials: {
+    accessHeaders(clientId: env["CF_ACCESS_CLIENT_ID"], clientSecret: env["CF_ACCESS_CLIENT_SECRET"])
+})
 
 /// Waits for one client completion, at most 60 s; a timeout is a FAIL and gives nil.
 func waitFor(_ label: String, _ start: (@escaping (DSHOutcome) -> Void) -> Void) -> DSHOutcome? {
@@ -42,7 +45,8 @@ func runEcho() {
     check(body != nil, "echo: success")
     let echo = body.flatMap { decodeCockpitData(CockpitEcho.self, from: $0) }
     check(echo?.hasBearer == true, "echo: hasBearer true")
-    check(echo?.hasAccessToken == true, "echo: hasAccessToken true")
+    // Access is passed with the service token, not a cloudflared cf-access-token header.
+    check(echo?.hasAccessToken == false, "echo: no cloudflared token header")
     check(echo?.hasOrigin == false, "echo: hasOrigin false")
     check(echo?.hasCookie == false, "echo: hasCookie false")
     let envelopeTest = body.flatMap { try? JSONDecoder().decode(CockpitEnvelope<CockpitEcho>.self, from: $0) }?.test
@@ -52,7 +56,7 @@ func runEcho() {
 // MARK: - Fixtures and Helpers
 
 /// A small .m4a-named file: fixed bytes plus 32 random trailing bytes, so no run hits
-/// the cockpit's 24-hour sha256 duplicate rule (D-26). The test route only hashes it.
+/// the Worker's 24-hour sha256 duplicate rule (D-26). The test route only hashes it.
 func makeFixture() -> String {
     var bytes = [UInt8](repeating: 0, count: 4096)
     for i in 0..<bytes.count { bytes[i] = UInt8(i % 251) }
@@ -168,7 +172,7 @@ func runScenarios() {
     check(dUp != nil && stage(dUp) == (dupHasTask ? .done : nil),
           dupHasTask ? "duplicate with taskId: stageForCockpit done" : "duplicate without taskId: stageForCockpit nil")
 
-    // too_large and bad_type: refused with the cockpit's own message.
+    // too_large and bad_type: refused with the Worker's own message.
     let tooLarge = isRejected(upload(scenario: "too_large"), code: "too_large")
     check(tooLarge.0, "too_large: rejected too_large")
     check(tooLarge.1.contains("95,0 MB"), "too_large: message names 95,0 MB")
@@ -188,7 +192,7 @@ func runResend() {
     let ref = UUID().uuidString
     let first = record(upload(scenario: "ok", clientRef: ref))
     check(first?.id?.isEmpty == false, "resend: first upload success with an id")
-    // Same client_ref, different random tail: the cockpit answers the known record (200, TRX-05).
+    // Same client_ref, different random tail: the Worker answers the known record (200, TRX-05).
     let second = record(upload(scenario: "ok", clientRef: ref))
     check(second != nil, "resend: second upload success")
     check(first?.id != nil && second?.id == first?.id, "resend: same record id, never a second record")

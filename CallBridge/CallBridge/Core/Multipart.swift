@@ -30,7 +30,7 @@ func multipartTrailer(boundary: String) -> Data {
 
 // MARK: - DSH Upload Fields
 
-/// The text fields of `POST calls` in contract order. The cockpit decides on
+/// The text fields of `POST calls` in contract order. The Worker decides on
 /// client_ref before it reads the audio, so client_ref comes first and the audio
 /// part always last. salesforce_id and salesforce_type travel together or not at
 /// all (D-24); scenario only exists on the test routes (D-26).
@@ -98,7 +98,7 @@ func writeMultipartBody(fields: [(String, String)], audioPath: String, mime: Str
 
 // MARK: - MIME and Dates
 
-/// MIME type for the audio types the cockpit accepts (.m4a .mp3 .wav .mp4 .mov .webm).
+/// MIME type for the audio types the Worker accepts (.m4a .mp3 .wav .mp4 .mov .webm).
 /// Anything else (aiff, caf, ...) is nil: such a file never leaves the Mac (D-15).
 func dshMimeType(forExtension ext: String) -> String? {
     switch ext.lowercased() {

@@ -132,7 +132,7 @@ class ManualProcessViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate 
         isSending = true
         stopPlayback()
         // D-25: only with a picked Salesforce record (guard above, button disabled without
-        // one), since the cockpit accepts an empty phone_number only with salesforce_id.
+        // one), since the Worker accepts an empty phone_number only with salesforce_id.
         appDelegate?.submitSession(
             sessionID: sessionID,
             audioPath: audioPath,

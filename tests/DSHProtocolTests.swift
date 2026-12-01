@@ -33,9 +33,9 @@ let tooLarge = "Dit bestand is te groot (95,0 MB). Het maximum is 95,0 MB."
 check(classify(413, json, body: env("too_large", tooLarge)) == .rejected(code: "too_large", message: tooLarge), "413 JSON -> rejected with the cockpit message")
 
 // Access missing
-check(classify(302, nil, location: "https://knoppsmart.cloudflareaccess.com/cdn-cgi/access/login/dsh2.knoppsmart.com?kid=abc") == .accessMissing, "302 to Access login -> accessMissing")
+check(classify(302, nil, location: "https://knoppsmart.cloudflareaccess.com/cdn-cgi/access/login/callbridge.knoppsmart.com?kid=abc") == .accessMissing, "302 to Access login -> accessMissing")
 check(classify(307, nil, location: "https://example.com/elsewhere") == .accessMissing, "other 3xx -> accessMissing")
-check(classify(401, html, auth: "Cloudflare-Access resource_metadata=\"https://dsh2.knoppsmart.com/.well-known\"", body: page) == .accessMissing, "401 HTML with Cloudflare-Access www-authenticate -> accessMissing")
+check(classify(401, html, auth: "Cloudflare-Access resource_metadata=\"https://callbridge.knoppsmart.com/.well-known\"", body: page) == .accessMissing, "401 HTML with Cloudflare-Access www-authenticate -> accessMissing")
 check(classify(200, html, body: page) == .accessMissing, "200 HTML -> accessMissing")
 check(classify(400, "text/plain", body: Data("nope".utf8)) == .accessMissing, "4xx non-JSON -> accessMissing")
 
@@ -56,11 +56,11 @@ check(classify(400, json, body: env("bad_request", "Ongeldig verzoek.")) == .rej
 let badType = "Dit bestandstype wordt niet ondersteund. Kies .m4a, .mp3, .wav, .mp4, .mov of .webm."
 check(classify(415, json, body: env("bad_type", badType)) == .rejected(code: "bad_type", message: badType), "415 -> rejected with cockpit message")
 check(classify(422, json, body: env("not_found", "Salesforce-record niet gevonden.")) == .rejected(code: "not_found", message: "Salesforce-record niet gevonden."), "422 -> rejected (not notFound)")
-check(classify(403, json, body: env("refused")) == .rejected(code: "refused", message: "Fout van DSH (refused)"), "403 refused -> rejected with fallback message")
+check(classify(403, json, body: env("refused")) == .rejected(code: "refused", message: "Fout van de server (refused)"), "403 refused -> rejected with fallback message")
 check(classify(403, json, body: env("pair_failed", "Koppelcode klopt niet.")) == .rejected(code: "pair_failed", message: "Koppelcode klopt niet."), "403 pair_failed -> rejected")
 
 // Unusable JSON
-let bad = DSHOutcome.rejected(code: "bad_response", message: "Onverwacht antwoord van DSH")
+let bad = DSHOutcome.rejected(code: "bad_response", message: "Onverwacht antwoord van de server")
 check(classify(200, json, body: env("weird")) == bad, "200 JSON ok false -> bad_response")
 check(classify(200, json, body: Data("not json".utf8)) == bad, "200 undecodable JSON -> bad_response")
 let okBody = Data("{\"ok\":true,\"data\":{\"status\":\"done\"}}".utf8)
@@ -77,10 +77,9 @@ check(dshRoutePath(.health, test: false) == "health", "health real")
 check(dshRoutePath(.health, test: true) == "test/health", "health test")
 check(dshRoutePath(.echo, test: false) == "test/echo" && dshRoutePath(.echo, test: true) == "test/echo", "echo is always test/echo")
 check(dshRoutePath(.pair, test: false) == "pair" && dshRoutePath(.pair, test: true) == "pair", "pair is always pair")
-check(dshAPIBase.hasSuffix("/cockpit/api/callbridge/v1/"), "API base is the callbridge v1 path")
-// The Access token must come from the API path's own Access application, not the site root.
-check(dshAccessApp.hasPrefix(dshAPIBase), "Access app URL lies under the API base")
-check(cloudflaredLoginCommand == "cloudflared access login " + dshAccessApp, "login uses the same Access app URL")
+check(dshAPIBase.hasSuffix("/api/callbridge/v1/"), "API base is the callbridge v1 path")
+// Access covers the whole Worker host, so the API base lies under the Access application.
+check(dshAPIBase.hasPrefix(dshAccessApp), "API base lies under the Access application")
 
 // Record decodes
 func call(_ data: String) -> CockpitCall? {

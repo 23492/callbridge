@@ -10,7 +10,7 @@ enum SessionStage: String, Codable, CaseIterable {
     case uploading
     case transcribing
     case logging
-    /// D-20: the cockpit finished the transcript but has no account to log it on yet.
+    /// D-20: the Worker finished the transcript but has no account to log it on yet.
     /// Non-terminal: it waits until Kiran links the account in Transcriberen.
     case awaitingAccount
     case loggingNNO
@@ -64,17 +64,17 @@ struct SessionRecord: Codable, Equatable {
     var wasNNO: Bool
     /// D-09: the pipeline this session uses; local for records written before Phase 3.
     var route: SessionRoute
-    /// D-12: true once the cockpit answered 202 or 200 for this client_ref. An accepted
+    /// D-12: true once the Worker answered 202 or 200 for this client_ref. An accepted
     /// session never leaves the DSH route.
     var dshAccepted: Bool
-    /// D-26: true when the session was sent to the cockpit test routes, so a test session
+    /// D-26: true when the session was sent to the Worker test routes, so a test session
     /// never reaches the real routes later.
     var dshTest: Bool
     /// D-13: earliest moment the DSH queue may try this session again (backoff).
     var nextAttemptAt: Date?
-    /// D-16b: the client_ref the cockpit reported this session duplicates.
+    /// D-16b: the client_ref the Worker reported this session duplicates.
     var duplicateOf: String?
-    /// Last cockpit step, used for the menu label.
+    /// Last Worker step, used for the menu label.
     var cockpitStep: String?
 
     init(id: UUID = UUID(), source: SessionSource, phoneNumber: String, now: Date) {
@@ -100,7 +100,7 @@ struct SessionRecord: Codable, Equatable {
 
     /// Hand-written only so older records still decode: without wasNNO (as false), and
     /// without the Phase 3 fields route, dshAccepted, dshTest, nextAttemptAt, duplicateOf and
-    /// cockpitStep (as route local, not accepted, not a test, and nil).
+    /// WorkerStep (as route local, not accepted, not a test, and nil).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -135,8 +135,8 @@ struct SessionRecord: Codable, Equatable {
 /// attempts += 1) is allowed for every non-terminal stage; terminal stages only leave
 /// through a retry of a failed session.
 /// DSH route pairs: awaitingDecision->failed is the D-15 preflight; transcribing/logging->
-/// uploading is the D-17b re-upload after a 404; failed->transcribing is a cockpit POST retry;
-/// awaitingAccount->transcribing/logging is the cockpit moving on once Kiran links the account;
+/// uploading is the D-17b re-upload after a 404; failed->transcribing is a Worker POST retry;
+/// awaitingAccount->transcribing/logging is the Worker moving on once Kiran links the account;
 /// failed->logging/awaitingAccount is a retry answer that is already further along. Together
 /// they make every stage stageForCockpit returns reachable from every stage it is applied to.
 func canTransition(from: SessionStage, to: SessionStage) -> Bool {
@@ -228,8 +228,8 @@ func failedSessions(_ records: [SessionRecord]) -> [SessionRecord] {
 /// check decide (same target blocked, other target allowed).
 func reusableSession(forAudioPath path: String, in records: [SessionRecord]) -> SessionRecord? {
     records
-        // A session the cockpit accepted belongs to the cockpit (D-12): reusing it would resend
-        // its client_ref with another contact, which the cockpit answers with the old record
+        // A session the Worker accepted belongs to the Worker (D-12): reusing it would resend
+        // its client_ref with another contact, which the Worker answers with the old record
         // while the menu shows the new name. A new save of that file gets a new session.
         .filter { $0.audioPath == path && $0.stage != .done && $0.stage != .discarded && !$0.dshAccepted }
         .max { $0.createdAt < $1.createdAt }
@@ -279,7 +279,7 @@ func sessionsToPrune(_ records: [SessionRecord], now: Date,
 /// Non-terminal sessions that have not moved for `retention`. They are surfaced under
 /// "Mislukt" and never deleted automatically. Left out: recording (resumeAction handles it),
 /// awaitingAccount (D-20: waits for Kiran to link the account, however long that takes) and
-/// route dsh uploads the cockpit has not accepted yet (queued behind a pause, shown under
+/// route dsh uploads the Worker has not accepted yet (queued behind a pause, shown under
 /// "Wachtrij").
 func staleNonTerminal(_ records: [SessionRecord], now: Date,
                       retention: TimeInterval = sessionRetention) -> [SessionRecord] {

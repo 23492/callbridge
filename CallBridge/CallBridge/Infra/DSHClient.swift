@@ -6,7 +6,7 @@ import FoundationNetworking
 
 // MARK: - DSH Client
 
-/// Refuses every redirect, so the Authorization and cf-access-token headers never
+/// Refuses every redirect, so the Authorization and CF-Access-Client-* headers never
 /// follow a 302 to cloudflareaccess.com (T-03-08). The 3xx itself reaches
 /// classifyDSHResponse, which reads it as "Access missing".
 final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
@@ -16,16 +16,19 @@ final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// Foundation-only HTTP client for the cockpit's `callbridge/v1` routes and their
+/// Foundation-only HTTP client for the CallBridge-Worker's `callbridge/v1` routes and their
 /// `test/` twins (D-01). Every answer becomes a DSHOutcome through classifyDSHResponse.
+/// Cloudflare Access is passed with a service token: `accessCredentials` returns the
+/// CF-Access-Client-Id/-Secret headers (from the Keychain) or nil, and nil sends nothing and
+/// answers .accessMissing, so the queue pauses on "Access-sleutel".
 /// Completions run off the main queue; callers hop to main themselves.
 final class DSHClient {
-    private let cloudflared: Cloudflared
+    private let accessCredentials: () -> [String: String]?
     private let apiBase: String
     private let session: URLSession
 
-    init(cloudflared: Cloudflared, apiBase: String = dshAPIBase) {
-        self.cloudflared = cloudflared
+    init(accessCredentials: @escaping () -> [String: String]?, apiBase: String = dshAPIBase) {
+        self.accessCredentials = accessCredentials
         self.apiBase = apiBase
         // One ephemeral session: no cookies sent or stored, no URL cache (D-03). Long
         // timeouts because a two-hour call is close to 95 MB on a slow uplink (D-02).
@@ -42,7 +45,7 @@ final class DSHClient {
 
     // MARK: - Routes
 
-    /// GET test/echo: which credentials and headers reached the cockpit (D-26).
+    /// GET test/echo: which credentials and headers reached the Worker (D-26).
     func echo(clientToken: String, completion: @escaping (DSHOutcome) -> Void) {
         perform(.echo, test: true, method: "GET", clientToken: clientToken,
                 configure: { _ in },
@@ -50,7 +53,7 @@ final class DSHClient {
                 completion: completion)
     }
 
-    /// POST pair with the one-time code from the cockpit. The only route without the
+    /// POST pair with the one-time code from the Worker's status page. The only route without the
     /// client token (D-06). Neither the code nor the answer body is ever logged; a
     /// `.success` body holds the client token for the Keychain.
     func pair(code: String, completion: @escaping (DSHOutcome) -> Void) {
@@ -103,7 +106,7 @@ final class DSHClient {
                              }
                          },
                          completion: { outcome in
-                             // Also covers the paths where no request was sent (no token, login needed).
+                             // Also covers the paths where no request was sent (no token, no Access key).
                              try? FileManager.default.removeItem(at: bodyURL)
                              completion(outcome)
                          })
@@ -145,7 +148,7 @@ final class DSHClient {
 
     // MARK: - Request Path
 
-    /// The one request path: Access token, headers, send, classify. The URL is
+    /// The one request path: Access service token, headers, send, classify. The URL is
     /// apiBase + dshRoutePath with no query string; no Origin and no Cookie header is
     /// ever set (D-03). The Bearer header is set only when a client token is given.
     private func perform(_ route: DSHRoute, test: Bool, method: String, clientToken: String?,
@@ -153,22 +156,21 @@ final class DSHClient {
                          send: @escaping (URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> URLSessionTask,
                          completion: @escaping (DSHOutcome) -> Void) {
         let name = DSHClient.routeName(route)
-        cloudflared.accessToken { result in
-            if let early = dshOutcome(for: result) {
-                if early == .accessMissing { self.cloudflared.invalidate() }
-                debugLog("DSHClient: \(name) -> no request, \(DSHClient.caseName(early))")
-                completion(early)
+        // Off the caller's queue: the Keychain read behind accessCredentials can block.
+        DispatchQueue.global(qos: .utility).async {
+            guard let access = self.accessCredentials() else {
+                debugLog("DSHClient: \(name) -> no request, Access key missing")
+                completion(.accessMissing)
                 return
             }
-            guard case .token(let accessToken) = result,
-                  let url = URL(string: self.apiBase + dshRoutePath(route, test: test)) else {
-                completion(.rejected(code: "bad_request", message: "Ongeldig DSH-adres"))
+            guard let url = URL(string: self.apiBase + dshRoutePath(route, test: test)) else {
+                completion(.rejected(code: "bad_request", message: "Ongeldig serveradres"))
                 return
             }
             var request = URLRequest(url: url)
             request.httpMethod = method
             request.httpShouldHandleCookies = false
-            request.setValue(accessToken, forHTTPHeaderField: "cf-access-token")
+            for (field, value) in access { request.setValue(value, forHTTPHeaderField: field) }
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             if let clientToken = clientToken {
                 request.setValue("Bearer " + clientToken, forHTTPHeaderField: "Authorization")
@@ -185,7 +187,6 @@ final class DSHClient {
                     location: http?.value(forHTTPHeaderField: "Location"),
                     wwwAuthenticate: http?.value(forHTTPHeaderField: "WWW-Authenticate"),
                     body: data)
-                if outcome == .accessMissing { self.cloudflared.invalidate() }
                 debugLog("DSHClient: \(name) -> HTTP \(status.map(String.init) ?? "none") \(DSHClient.caseName(outcome))")
                 completion(outcome)
             }
@@ -218,7 +219,6 @@ final class DSHClient {
         case .rejected(let code, _): return "rejected(\(code))"
         case .notFound: return "notFound"
         case .conflict: return "conflict"
-        case .cloudflaredMissing: return "cloudflaredMissing"
         }
     }
 }

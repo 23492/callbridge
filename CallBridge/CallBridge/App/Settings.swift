@@ -20,23 +20,30 @@ class SettingsViewModel: ObservableObject {
         }
     }
 
-    /// D-06: "Transcriberen via DSH", saved immediately like the beta toggle.
+    /// "Verwerken via de CallBridge-server", saved immediately like the beta toggle (default on).
     @Published var dshEnabled: Bool = readDSHEnabled(.standard) {
         didSet {
             guard dshEnabled != oldValue else { return }
             UserDefaults.standard.set(dshEnabled, forKey: dshEnabledDefaultsKey)
-            debugLog("Settings: DSH route \(dshEnabled ? "on" : "off")")
+            debugLog("Settings: Worker route \(dshEnabled ? "on" : "off")")
         }
     }
-    /// The one-time code from the cockpit. Never logged.
+    /// The one-time code from the Worker's status page. Never logged.
     @Published var pairingCode: String = ""
     @Published var isPaired: Bool = false
     @Published var isPairing: Bool = false
     @Published var pairingMessage: String = ""
-    /// Set by AppDelegate.showSettings: the DSH queue's client, for POST pair.
+    /// Set by AppDelegate.showSettings: the queue's client, for POST pair.
     var dshClient: DSHClient?
-    /// Called after pairing or unpairing, so the DSH queue reloads its token.
+    /// Called after pairing, unpairing or a new Access key, so the queue reloads its tokens.
     var onPairingChange: (() -> Void)?
+
+    /// The Cloudflare Access service token for the CallBridge-server. The secret field starts
+    /// empty and is only written when filled in; neither half reaches a log line.
+    @Published var accessClientId: String = ""
+    @Published var accessClientSecret: String = ""
+    @Published var hasAccessKey: Bool = false
+    @Published var accessMessage: String = ""
 
     @Published var assemblyAIKey: String = ""
     @Published var geminiKey: String = ""
@@ -56,6 +63,26 @@ class SettingsViewModel: ObservableObject {
         sfSecurityToken = KeychainHelper.read(key: "SF_SECURITY_TOKEN") ?? ""
         sfDomain        = KeychainHelper.read(key: "SF_DOMAIN") ?? "welisa"
         isPaired        = KeychainHelper.read(key: "DSH_CLIENT_TOKEN") != nil
+        accessClientId  = KeychainHelper.read(key: accessClientIdKey) ?? ""
+        hasAccessKey    = accessHeaders(clientId: accessClientId, clientSecret: KeychainHelper.read(key: accessClientSecretKey)) != nil
+    }
+
+    /// Stores the Access service token in the Keychain and lets the queue resume. A new
+    /// secret clears an Access-key pause (accessKeyPaused in Core/DSHRules.swift).
+    func saveAccessKey() {
+        let id = accessClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = accessClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !secret.isEmpty else {
+            accessMessage = "Vul Client ID en Client Secret allebei in"
+            return
+        }
+        KeychainHelper.save(key: accessClientIdKey, value: id)
+        KeychainHelper.save(key: accessClientSecretKey, value: secret)
+        accessClientSecret = ""
+        hasAccessKey = true
+        accessMessage = "Access-sleutel opgeslagen"
+        debugLog("Settings: Access key saved")
+        onPairingChange?()
     }
 
     /// Sends the pairing code once (POST pair) and stores the client token in the Keychain
@@ -64,7 +91,7 @@ class SettingsViewModel: ObservableObject {
         let code = pairingCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty, !isPairing else { return }
         guard let client = dshClient else {
-            pairingMessage = "DSH niet bereikbaar"
+            pairingMessage = "CallBridge-server niet bereikbaar"
             return
         }
         isPairing = true
@@ -76,34 +103,32 @@ class SettingsViewModel: ObservableObject {
                 switch outcome {
                 case .success(let data):
                     guard let answer = decodeCockpitData(CockpitPairAnswer.self, from: data), !answer.token.isEmpty else {
-                        self.pairingMessage = "DSH niet bereikbaar"
+                        self.pairingMessage = "CallBridge-server niet bereikbaar"
                         return
                     }
                     KeychainHelper.save(key: "DSH_CLIENT_TOKEN", value: answer.token)
                     self.pairingCode = ""
                     self.isPaired = true
                     self.pairingMessage = "Gekoppeld"
-                    debugLog("Settings: paired with DSH")
+                    debugLog("Settings: paired with the CallBridge-server")
                     self.onPairingChange?()
                 case .rejected(_, let message):
                     self.pairingMessage = message
                 case .accessMissing:
-                    self.pairingMessage = "Log eerst in bij DSH (menu: Log in bij DSH)"
-                case .cloudflaredMissing:
-                    self.pairingMessage = "cloudflared ontbreekt: brew install cloudflared"
+                    self.pairingMessage = "Access-sleutel ontbreekt of klopt niet: vul hem hieronder in"
                 default:
-                    self.pairingMessage = "DSH niet bereikbaar"
+                    self.pairingMessage = "CallBridge-server niet bereikbaar"
                 }
             }
         }
     }
 
-    /// Deletes only the local client token; the cockpit keeps its side (D-06).
+    /// Deletes only the local client token; the Worker keeps its side (D-06).
     func unpair() {
         KeychainHelper.delete(key: "DSH_CLIENT_TOKEN")
         isPaired = false
         pairingMessage = ""
-        debugLog("Settings: DSH pairing removed")
+        debugLog("Settings: pairing removed")
         onPairingChange?()
     }
 
@@ -171,7 +196,7 @@ class SettingsViewModel: ObservableObject {
 
     func save() {
         isSaving = true
-        // D-08: with DSH on the AI fields may be empty; never overwrite stored keys with "".
+        // D-08: with the Worker route on the AI fields may be empty; never overwrite stored keys with "".
         if !assemblyAIKey.isEmpty { KeychainHelper.save(key: "ASSEMBLYAI_API_KEY", value: assemblyAIKey) }
         if !geminiKey.isEmpty     { KeychainHelper.save(key: "GEMINI_API_KEY",     value: geminiKey) }
         KeychainHelper.save(key: "SF_USERNAME",        value: sfUsername)
@@ -189,8 +214,8 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Section("DSH") {
-                    Toggle("Transcriberen via DSH", isOn: $viewModel.dshEnabled)
+                Section("CallBridge-server") {
+                    Toggle("Verwerken via de CallBridge-server", isOn: $viewModel.dshEnabled)
                     Text(viewModel.isPaired ? "Gekoppeld" : "Niet gekoppeld")
                         .foregroundColor(viewModel.isPaired ? Color.green : Color.secondary)
                     TextField("Koppelcode", text: $viewModel.pairingCode)
@@ -206,14 +231,31 @@ struct SettingsView: View {
                         Text(viewModel.pairingMessage)
                             .font(.callout)
                     }
-                    Text("Maak een koppelcode in de cockpit: Transcriberen, onderaan 'CallBridge', 'Koppelcode maken'.")
+                    Text("Maak een koppelcode op callbridge.knoppsmart.com: 'CallBridge koppelen', 'Koppelcode maken'.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Section("Access-sleutel") {
+                    Text(viewModel.hasAccessKey ? "Opgeslagen" : "Nog niet ingevuld")
+                        .foregroundColor(viewModel.hasAccessKey ? Color.green : Color.secondary)
+                    TextField("Client ID", text: $viewModel.accessClientId)
+                    SecureField(viewModel.hasAccessKey ? "Client Secret (opgeslagen; alleen invullen om te vervangen)" : "Client Secret",
+                                text: $viewModel.accessClientSecret)
+                    Button("Access-sleutel opslaan") { viewModel.saveAccessKey() }
+                        .disabled(viewModel.accessClientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  viewModel.accessClientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !viewModel.accessMessage.isEmpty {
+                        Text(viewModel.accessMessage)
+                            .font(.callout)
+                    }
+                    Text("Het Cloudflare Access service token voor callbridge.knoppsmart.com (Zero Trust, Service Auth).")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 Section("API Keys") {
                     SecureField("AssemblyAI API key", text: $viewModel.assemblyAIKey)
                     SecureField("Gemini API key",     text: $viewModel.geminiKey)
-                    Text("Alleen nodig als 'Transcriberen via DSH' uit staat.")
+                    Text("Alleen nodig als 'Verwerken via de CallBridge-server' uit staat.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -267,7 +309,7 @@ struct SettingsView: View {
             }
             .padding()
         }
-        .frame(width: 480, height: 860)
+        .frame(width: 480, height: 960)
         .padding(.bottom)
     }
 }

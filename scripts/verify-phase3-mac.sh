@@ -1,6 +1,6 @@
 #!/bin/bash
 # Phase 3 verification in one command. Runs every automated check that needs macOS (swiftc,
-# swift build, pip, cloudflared, the paired client token) plus the checks that also run on
+# swift build, pip, the Access service token and the paired client token) plus the checks that also run on
 # Linux, in the order of .github/workflows/build.yml. Each step reports PASS, FAIL or SKIP;
 # the summary decides the exit code (SKIP never fails the run but is listed).
 #
@@ -210,30 +210,17 @@ else
     run_step "Step 5: swift build -c release" step_build
 fi
 
-# Step 6: cloudflared installed
-step_cloudflared() {
-    if command -v cloudflared >/dev/null 2>&1 || test -x /opt/homebrew/bin/cloudflared || test -x /usr/local/bin/cloudflared; then
-        echo "cloudflared found"
-        return 0
-    fi
-    echo "cloudflared ontbreekt: brew install cloudflared"
-    return 1
-}
-if [ "$MODE" = linux ]; then
-    skip "Step 6: cloudflared installed (--linux)"
-else
-    run_step "Step 6: cloudflared installed" step_cloudflared
-fi
+# Step 6 (cloudflared installed) is gone since 3.0.1: the app passes Access with a service token.
 
-# Step 7: live contract test against the cockpit test routes (needs the paired token)
+# Step 7: live contract test against the Worker's test routes (needs the Access service token and the paired token)
 if [ "$MODE" = linux ]; then
     run_step "Step 7: live test script syntax (bash -n)" bash -n scripts/test-dsh-live.sh
-elif [ -n "${DSH_CLIENT_TOKEN:-}" ]; then
+elif [ -n "${DSH_CLIENT_TOKEN:-}" ] && [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
     run_step "Step 7: live contract test (test-dsh-live.sh all)" ./scripts/test-dsh-live.sh all
 else
     # Single quotes on purpose: the hint must never run `security` and expand the token.
     printf '%s\n' 'Hint: export DSH_CLIENT_TOKEN="$(security find-generic-password -s com.welisa.CallBridge -a DSH_CLIENT_TOKEN -w)"'
-    skip "Step 7: live contract test (DSH_CLIENT_TOKEN not set, pair first)"
+    skip "Step 7: live contract test (DSH_CLIENT_TOKEN or CF_ACCESS_CLIENT_ID/SECRET not set)"
 fi
 
 # Linux only: self-test of the DSH gate against two temp dirs

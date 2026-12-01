@@ -206,7 +206,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     }
 
     private func runCredentialCheck(completion: @escaping (Bool) -> Void) {
-        // D-08: the AI keys are only required while "Transcriberen via DSH" is off.
+        // D-08: the AI keys are only required while "Verwerken via de CallBridge-server" is off.
         let keys = requiredCredentialKeys(dshEnabled: readDSHEnabled(.standard))
         guard KeychainHelper.allPresent(keys: keys) else {
             debugLog("credentialCheckPassed: missing Keychain items — showing Settings")
@@ -290,7 +290,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     func menuNeedsUpdate(_ menu: NSMenu) {
         rebuildMenu()
         refreshStatus()
-        // D-07, D-13: re-check every pause cause (pairing, cloudflared, sign-in) so a fix
+        // D-07, D-13: re-check every pause cause (pairing, Access key) so a fix
         // resumes the queue; kick only reads cached state and starts work async.
         dshQueue.kick()
         // D-18: one DSH poll per menu open; it never blocks the menu.
@@ -413,7 +413,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
                 let who = (record.contactName?.isEmpty == false) ? record.contactName! : record.phoneNumber
                 let sessionItem = NSMenuItem(title: "\(who) — \(formatter.string(from: record.createdAt))", action: nil, keyEquivalent: "")
                 let actions = NSMenu()
-                // D-14, D-22: the reason it failed (for DSH the cockpit's own Dutch message).
+                // D-14, D-22: the reason it failed (for DSH the Worker's own Dutch message).
                 if let error = record.error, !error.isEmpty {
                     let errorItem = NSMenuItem(title: error, action: nil, keyEquivalent: "")
                     errorItem.isEnabled = false
@@ -489,9 +489,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         if let reason = dshQueue.pauseReason {
             let action: Selector
             switch reason {
-            case .needsLogin: action = #selector(dshLogin)
-            case .needsPairing: action = #selector(openDSHSettings)
-            case .cloudflaredMissing: action = #selector(copyCloudflaredInstall)
+            case .needsAccessKey, .needsPairing: action = #selector(openDSHSettings)
             case .unreachable, .switchOff: action = #selector(dshRetryNow)
             }
             let item = NSMenuItem(title: reason.menuTitle, action: action, keyEquivalent: "")
@@ -535,11 +533,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             let awaitItem = NSMenuItem(title: "Wacht op account (\(awaiting.count))", action: nil, keyEquivalent: "")
             let awaitMenu = NSMenu()
             for record in awaiting {
-                // Opens Transcriberen in the cockpit, where Kiran links the account.
+                // Opens the call on the Worker's status page (behind Access in the browser).
                 let item = NSMenuItem(title: "\(who(record)) — \(formatter.string(from: record.createdAt))",
                                       action: #selector(openURL(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = URL(string: dshCockpitURL)
+                item.representedObject = URL(string: workerCallPageURL(clientRef: record.id.uuidString))
                 awaitMenu.addItem(item)
             }
             awaitItem.submenu = awaitMenu
@@ -550,26 +548,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         if added { menu.addItem(NSMenuItem.separator()) }
     }
 
-    /// "Log in bij DSH": cloudflared access login, then the queue resumes by itself (D-05).
-    @objc func dshLogin() {
-        dshQueue.login()
-    }
-
-    /// "Koppel opnieuw": pairing lives in Settings (D-07).
+    /// "Koppel opnieuw" and "Access-sleutel": pairing and the Access key live in Settings (D-07).
     @objc func openDSHSettings() {
         showSettings()
     }
 
-    /// "cloudflared ontbreekt": copies the install command (D-04) and kicks the queue, so
-    /// an install done meanwhile clears the pause.
-    @objc func copyCloudflaredInstall() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(cloudflaredInstallCommand, forType: .string)
-        showNotification(title: "CallBridge", message: "Gekopieerd: \(cloudflaredInstallCommand)")
-        dshQueue.kick()
-    }
-
-    /// "DSH niet bereikbaar" / "DSH staat uit in de cockpit": try now instead of waiting.
+    /// "CallBridge-server niet bereikbaar" / "neemt nog geen opnames aan": try now instead of waiting.
     @objc func dshRetryNow() {
         dshQueue.probeHealth()
         dshQueue.kick()
@@ -1083,7 +1067,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     /// Hidden test setting (D-26), no UI:
     ///   defaults write com.welisa.callbridge dshUseTestRoutes -bool YES
     ///   defaults write com.welisa.callbridge dshTestScenario ok
-    /// point new DSH sessions at the cockpit test routes (record.dshTest) with that
+    /// point new DSH sessions at the Worker test routes (record.dshTest) with that
     /// scenario. A session keeps the target it was created with; flipping the setting
     /// later never moves an existing session between test and real routes.
     func submitSession(sessionID: UUID, audioPath: String, phoneNumber: String, contact: ContactInfo?, direction: String = "Outbound") {
@@ -1114,7 +1098,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             }
             dshQueue.kick()
             dshQueue.schedulePolling()
-            showNotification(title: "CallBridge", message: "Opname naar DSH gestuurd")
+            showNotification(title: "CallBridge", message: "Opname naar de CallBridge-server gestuurd")
         }
     }
 
