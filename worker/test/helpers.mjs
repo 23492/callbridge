@@ -1,0 +1,177 @@
+// Test harness: the real Worker (src/index.js) in workerd through Miniflare, with real local D1 and R2 and every outbound
+// fetch (AssemblyAI, Gemini, Salesforce, the flag webhook) answered by `mocks` below. Nothing leaves this machine: an
+// unexpected host fails the test (outbound() throws), so a test can prove what was and was not contacted.
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+
+export function createMocks() {
+  const m = {
+    calls: [], // every outbound request: { method, url, host, body? }
+    aaiUploadFails: 0, // the next N uploads answer 500
+    aaiPollsUntilDone: 1,
+    aaiStatus: 'completed',
+    transcript: {
+      status: 'completed',
+      audio_duration: 125.4,
+      language_code: 'nl',
+      utterances: [
+        { speaker: 'A', start: 0, end: 4200, text: 'Goedemiddag, met Kiran van Welisa.' },
+        { speaker: 'B', start: 4300, end: 9100, text: 'Hoi Kiran, fijn dat je belt. Stuur je het voorstel voor 15 december?' },
+      ],
+    },
+    summary: 'ACTIEPUNTEN\n- Voorstel sturen voor 15-12-2026\n- Follow-up call op 08-01-2027\n\n---\n\nSAMENVATTING GESPREK\n\n* DOEL VAN HET GESPREK\n    - Kennismaking',
+    actions: [
+      { description: 'Voorstel sturen', due_date: '2026-12-15', is_follow_up_call: false },
+      { description: 'Follow-up call', due_date: '2027-01-08', is_follow_up_call: true },
+    ],
+    gemini503: 0,
+    sf: {
+      contact: { Id: '003000000000001AAA', Name: 'Jan Jansen', AccountId: '001000000000001AAA', Account: { Name: 'Acme BV' } },
+      overdue: [
+        { Id: '00T000000000009AAA', Subject: 'Call back' },
+        { Id: '00T000000000010AAA', Subject: 'send follow up email' },
+      ],
+    },
+  }
+  return m
+}
+
+const jsonRes = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+function outbound(mocks) {
+  let polls = 0
+  return async (request) => {
+    const url = new URL(request.url)
+    const body = request.method === 'GET' ? null : await request.text()
+    mocks.calls.push({ method: request.method, url: request.url, host: url.host, body: url.host.includes('assemblyai') && url.pathname.endsWith('/upload') ? `<${body?.length ?? 0} bytes>` : body })
+    if (url.host === 'api.assemblyai.com') {
+      if (url.pathname === '/v2/upload') {
+        if (mocks.aaiUploadFails > 0) {
+          mocks.aaiUploadFails--
+          return jsonRes(500, { error: 'boom' })
+        }
+        return jsonRes(200, { upload_url: 'https://cdn.assemblyai.com/upload/abc' })
+      }
+      if (url.pathname === '/v2/transcript' && request.method === 'POST') return jsonRes(200, { id: 'aai_job_1', status: 'queued' })
+      if (url.pathname.startsWith('/v2/transcript/')) {
+        polls++
+        if (polls < mocks.aaiPollsUntilDone) return jsonRes(200, { id: 'aai_job_1', status: 'processing' })
+        if (mocks.aaiStatus === 'error') return jsonRes(200, { id: 'aai_job_1', status: 'error', error: 'audio unreadable' })
+        return jsonRes(200, { id: 'aai_job_1', ...mocks.transcript })
+      }
+    }
+    if (url.host === 'generativelanguage.googleapis.com') {
+      if (mocks.gemini503 > 0) {
+        mocks.gemini503--
+        return jsonRes(503, { error: 'overloaded' })
+      }
+      const isActions = body.includes('"responseMimeType":"application/json"')
+      const text = isActions ? JSON.stringify(mocks.actions) : mocks.summary
+      return jsonRes(200, { candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text }] }, finishReason: 'STOP' }] })
+    }
+    if (url.host === 'welisa.my.salesforce.com') {
+      const p = url.pathname
+      if (p.endsWith('/query')) {
+        const q = url.searchParams.get('q')
+        if (q.startsWith('SELECT Id, Name, AccountId, Account.Name FROM Contact')) return jsonRes(200, { records: q.includes('003000000000404AAA') ? [] : [mocks.sf.contact] })
+        if (q.includes('FROM Task WHERE WhoId')) return jsonRes(200, { records: mocks.sf.overdue })
+        return jsonRes(200, { records: [] })
+      }
+      if (p.endsWith('/chatter/users/me')) return jsonRes(200, { id: '005000000000001AAA' })
+      if (p.endsWith('/search')) return jsonRes(200, { searchRecords: [] })
+      if (request.method === 'POST' || request.method === 'PATCH') return jsonRes(500, [{ errorCode: 'TEST', message: 'writes are not expected in tests' }])
+    }
+    if (url.host === 'flag.example.test') return jsonRes(200, { ok: true })
+    throw new Error(`unexpected outbound fetch to ${url.host}${url.pathname}`)
+  }
+}
+
+export async function start({ bindings = {}, mocks = createMocks() } = {}) {
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    workers: [{
+    name: 'callbridge-worker',
+    // index.js first: it is the entry module. Every file in src/ is listed, since Miniflare 5 does not follow imports.
+    modules: ['index.js', ...readdirSync(`${root}src`).filter((f) => f.endsWith('.js') && f !== 'index.js')].map((f) => ({ type: 'ESModule', path: `${root}src/${f}` })),
+    modulesRoot: root,
+    compatibilityDate: '2026-11-01',
+    d1Databases: ['DB'],
+    r2Buckets: ['AUDIO'],
+    serviceBindings: { ASSETS: () => new Response('<!doctype html><title>CallBridge</title>', { headers: { 'content-type': 'text/html' } }) },
+    outboundService: outbound(mocks),
+    bindings: {
+      DEV_SKIP_ACCESS: 'true',
+      CALLBRIDGE_SWITCH: 'live',
+      SF_DRY_RUN: 'true',
+      SF_READS: 'off',
+      GEMINI_MODEL: 'gemini-3-flash-preview',
+      ALLOWED_EMAIL: 'kiran@example.test',
+      ASSEMBLYAI_API_KEY: 'test-aai-key',
+      GEMINI_API_KEY: 'test-gemini-key',
+      ...bindings,
+    },
+    }],
+  }))
+  const db = await mf.getD1Database('DB')
+  const sql = readFileSync(`${root}migrations/0001_init.sql`, 'utf8').replace(/--.*$/gm, '')
+  for (const stmt of sql.split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(stmt).run()
+  const base = 'http://callbridge.test'
+  const fetchW = (path, init) => mf.dispatchFetch(base + path, init)
+  return { mf, db, mocks, fetch: fetchW, base }
+}
+
+/** Pairs a client the way CallBridge does: code from the status page, then POST pair. Returns the bearer token. */
+export async function pairClient(t) {
+  const { code } = await (await t.fetch('/api/pair-code', { method: 'POST' })).json()
+  const res = await t.fetch('/api/callbridge/v1/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) })
+  return (await res.json()).data.token
+}
+
+/** The multipart body CallBridge sends (Core/Multipart.swift): text fields first, the audio part last. */
+export function callBody(fields, audio = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3, 4, 5]), { fileName = 'call.mp3', mime = 'audio/mpeg' } = {}) {
+  const boundary = 'CallBridge-test-boundary'
+  const enc = new TextEncoder()
+  const parts = []
+  for (const [k, v] of Object.entries(fields)) parts.push(enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`))
+  parts.push(enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="audio"; filename="${fileName}"\r\nContent-Type: ${mime}\r\n\r\n`))
+  parts.push(audio)
+  parts.push(enc.encode(`\r\n--${boundary}--\r\n`))
+  const total = parts.reduce((n, p) => n + p.length, 0)
+  const body = new Uint8Array(total)
+  let o = 0
+  for (const p of parts) {
+    body.set(p, o)
+    o += p.length
+  }
+  return { body, headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } }
+}
+
+export const upload = (t, token, fields, audio, opts) => {
+  const { body, headers } = callBody(fields, audio, opts)
+  return t.fetch('/api/callbridge/v1/calls', { method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` }, body })
+}
+
+export const getCallJson = async (t, token, ref) => (await (await t.fetch(`/api/callbridge/v1/calls/${ref}`, { headers: { authorization: `Bearer ${token}` } })).json()).data
+
+/** Runs the cron until the call settles (or n ticks). */
+export async function cronUntilSettled(t, token, ref, n = 40) {
+  const worker = await t.mf.getWorker()
+  let view
+  for (let i = 0; i < n; i++) {
+    view = await getCallJson(t, token, ref)
+    if (['done', 'failed', 'duplicate'].includes(view.status)) return view
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: new Date() })
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return getCallJson(t, token, ref)
+}
+
+export const sfLog = async (t, ref) => (await t.db.prepare('SELECT op, sobject, record_id, payload, dry_run FROM sf_log WHERE client_ref = ? ORDER BY seq').bind(ref).all()).results.map((r) => ({ ...r, payload: JSON.parse(r.payload) }))
+
+/** Salesforce in tests: reads on against the mocked instance, writes in dry-run unless a test says otherwise. */
+export const SF_BINDINGS = { SF_READS: 'on', SF_INSTANCE_URL: 'https://welisa.my.salesforce.com', SF_ACCESS_TOKEN: 'test-sf-token' }
+
+export const REF = '6F1B3C2A-1111-4222-8333-944455556666'
+export const FIELDS = { client_ref: REF, phone_number: '+31 6 1234 5678', direction: 'Outbound', started_at: '2026-12-01T10:15:00+01:00', salesforce_id: '003000000000001AAA', salesforce_type: 'Contact' }
