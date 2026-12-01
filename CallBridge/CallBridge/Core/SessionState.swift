@@ -76,6 +76,10 @@ struct SessionRecord: Codable, Equatable {
     var duplicateOf: String?
     /// Last Worker step, used for the menu label.
     var cockpitStep: String?
+    /// True for a failed session held for Kiran's check because a call Task may already exist
+    /// (an old local call, or an accepted session the server no longer knows). Such a session
+    /// is never pruned: it stays under "Mislukt" with its recording until Kiran deletes it.
+    var heldForCheck: Bool
 
     init(id: UUID = UUID(), source: SessionSource, phoneNumber: String, now: Date) {
         self.id = id
@@ -89,6 +93,7 @@ struct SessionRecord: Codable, Equatable {
         self.route = .local
         self.dshAccepted = false
         self.dshTest = false
+        self.heldForCheck = false
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -96,11 +101,13 @@ struct SessionRecord: Codable, Equatable {
         case contactID, contactType, contactName, direction, taskID, error
         case attempts, createdAt, updatedAt, wasNNO
         case route, dshAccepted, dshTest, nextAttemptAt, duplicateOf, cockpitStep
+        case heldForCheck
     }
 
     /// Hand-written only so older records still decode: without wasNNO (as false), and
     /// without the Phase 3 fields route, dshAccepted, dshTest, nextAttemptAt, duplicateOf and
-    /// WorkerStep (as route local, not accepted, not a test, and nil).
+    /// cockpitStep (as route local, not accepted, not a test, and nil), and without
+    /// heldForCheck (3.0.1, as false).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -126,6 +133,7 @@ struct SessionRecord: Codable, Equatable {
         nextAttemptAt = try c.decodeIfPresent(Date.self, forKey: .nextAttemptAt)
         duplicateOf = try c.decodeIfPresent(String.self, forKey: .duplicateOf)
         cockpitStep = try c.decodeIfPresent(String.self, forKey: .cockpitStep)
+        heldForCheck = try c.decodeIfPresent(Bool.self, forKey: .heldForCheck) ?? false
     }
 }
 
@@ -155,7 +163,8 @@ func canTransition(from: SessionStage, to: SessionStage) -> Bool {
          (.uploading, .logging), (.transcribing, .uploading), (.logging, .uploading),
          (.failed, .transcribing),
          (.awaitingAccount, .transcribing), (.awaitingAccount, .logging),
-         (.failed, .logging), (.failed, .awaitingAccount):
+         (.failed, .logging), (.failed, .awaitingAccount),
+         (.failed, .done):
         return true
     default:
         return false
@@ -270,11 +279,13 @@ func retryStage(for record: SessionRecord) -> SessionStage {
 let sessionRetention: TimeInterval = 7 * 24 * 3600
 
 /// Terminal records (done, failed, discarded) whose last update is at least `retention` ago.
-/// Non-terminal records are never returned. The caller deletes the record and moves only the
-/// audio file that record references to the Trash, never other files in the folder (Pitfall 10).
+/// Non-terminal records are never returned, and neither are sessions held for Kiran's check
+/// (heldForCheck): those stay until Kiran deletes them. The caller deletes the record and
+/// moves only the audio file that record references to the Trash, never other files in the
+/// folder (Pitfall 10).
 func sessionsToPrune(_ records: [SessionRecord], now: Date,
                      retention: TimeInterval = sessionRetention) -> [SessionRecord] {
-    records.filter { $0.stage.isTerminal && now.timeIntervalSince($0.updatedAt) >= retention }
+    records.filter { $0.stage.isTerminal && !$0.heldForCheck && now.timeIntervalSince($0.updatedAt) >= retention }
 }
 
 /// Non-terminal sessions that have not moved for `retention`. They are surfaced under

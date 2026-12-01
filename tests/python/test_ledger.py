@@ -70,10 +70,6 @@ class RoundTripTest(LedgerTestBase):
         with self.assertLogs("services.ledger", level="WARNING"):
             self.assertIsNone(ledger.lookup(REF))
 
-    def test_transcript_cache_round_trip(self):
-        ledger.save_transcript(REF, {"full_text": "hallo", "audio_duration": 3})
-        self.assertEqual(ledger.load_transcript(REF), {"full_text": "hallo", "audio_duration": 3})
-
 
 class NamespaceTest(LedgerTestBase):
     def test_dry_run_entries_live_apart(self):
@@ -86,27 +82,16 @@ class NamespaceTest(LedgerTestBase):
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, "ledger", f"{REF}.json")))
 
 
-class HashIndexTest(LedgerTestBase):
-    def test_link_and_lookup(self):
-        self.assertIsNone(ledger.lookup_by_hash(SHA, CONTACT_ID))
-        ledger.link_hash(SHA, CONTACT_ID, REF)
-        self.assertEqual(ledger.lookup_by_hash(SHA, CONTACT_ID), REF)
-        self.assertIsNone(ledger.lookup_by_hash(SHA, "003000000000002AAA"))
-
-    def test_invalid_hash_or_target_raises(self):
-        with self.assertRaises(ValueError):
-            ledger.link_hash("../" + "a" * 61, CONTACT_ID, REF)
-        with self.assertRaises(ValueError):
-            ledger.lookup_by_hash(SHA, "../x")
-        with self.assertRaises(ValueError):
-            ledger.link_hash(SHA, CONTACT_ID, "../x")
-
-
 class PruneTest(LedgerTestBase):
     def test_prune_removes_old_entries_and_keeps_new(self):
         ledger.checkpoint(OLD_REF, status="done")
-        ledger.save_transcript(OLD_REF, {"full_text": "oud"})
-        ledger.link_hash(SHA, CONTACT_ID, OLD_REF)
+        # Files an older version (with the local call pipeline) left next to the entry.
+        directory = os.path.dirname(ledger._path(OLD_REF))
+        transcript = os.path.join(directory, f"{OLD_REF}.transcript.json")
+        os.makedirs(os.path.join(directory, "by-hash"), exist_ok=True)
+        by_hash = os.path.join(directory, "by-hash", f"{SHA}-{CONTACT_ID}.json")
+        ledger._atomic_write(transcript, {"full_text": "oud"})
+        ledger._atomic_write(by_hash, {"client_ref": OLD_REF})
         ledger.checkpoint(REF, status="done")
 
         now = datetime.now(timezone.utc) + timedelta(days=31)
@@ -118,8 +103,8 @@ class PruneTest(LedgerTestBase):
         removed = ledger.prune(now=now)
         self.assertEqual(removed, 1)
         self.assertIsNone(ledger.lookup(OLD_REF))
-        self.assertIsNone(ledger.load_transcript(OLD_REF))
-        self.assertIsNone(ledger.lookup_by_hash(SHA, CONTACT_ID))
+        self.assertFalse(os.path.exists(transcript))
+        self.assertFalse(os.path.exists(by_hash))
         self.assertIsNotNone(ledger.lookup(REF))
 
     def test_prune_never_raises(self):

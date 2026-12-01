@@ -83,8 +83,31 @@ check(!requiredCredentialKeys().contains("ASSEMBLYAI_API_KEY") && !requiredCrede
 
 // A local call of an older build that did not finish is held, never resent by itself.
 check(resumeAction(for: localCall(.transcribing), now: Date()) == .resendProcess, "an unfinished local call resumes as resendProcess")
-check(holdsLegacyLocalCall(.resendProcess), "resendProcess is held (the old pipeline may have written its Task)")
-check(!holdsLegacyLocalCall(.resendNNO), "an NNO is still resent through the local backend")
+// "Opnieuw proberen" on an old local call: the backend ledger decides first.
+check(legacyRetryDecision(ledgerStage: "done", step: "done", taskID: "00T000000000001AAA", alreadyHeld: false) == .alreadyLogged(taskID: "00T000000000001AAA"), "ledger has the Task -> already logged, never sent again")
+check(legacyRetryDecision(ledgerStage: "failed", step: "saving_to_salesforce", taskID: "00T000000000001AAA", alreadyHeld: true) == .alreadyLogged(taskID: "00T000000000001AAA"), "a Task id wins even after Kiran's confirmation")
+check(legacyRetryDecision(ledgerStage: "unknown", step: nil, taskID: nil, alreadyHeld: false) == .sendToWorker, "the ledger never saw it -> nothing written, send to the Worker")
+check(legacyRetryDecision(ledgerStage: "failed", step: "transcribing", taskID: nil, alreadyHeld: false) == .hold(legacyRetryCheckMessage), "a failed old call -> held once with the check-Salesforce message")
+check(legacyRetryDecision(ledgerStage: "failed", step: "saving_to_salesforce", taskID: nil, alreadyHeld: false) == .hold(legacyRetryCheckMessage), "failed during the Salesforce step -> held")
+check(legacyRetryDecision(ledgerStage: "processing", step: "transcribing", taskID: nil, alreadyHeld: false) == .hold(legacyRetryCheckMessage), "still processing -> held")
+check(legacyRetryDecision(ledgerStage: "failed", step: "transcribing", taskID: nil, alreadyHeld: true) == .sendToWorker, "retry after the check message -> Kiran's confirmation, send")
+check(legacyRetryDecision(ledgerStage: nil, step: nil, taskID: nil, alreadyHeld: true) == .hold(legacyRetryBackendDownMessage), "backend not answering -> held, even after a confirmation")
+check(canTransition(from: .failed, to: .done), "an already-logged old call may move from failed to done")
+
+// Held sessions are never pruned: they stay with their recording until Kiran deletes them.
+let week: TimeInterval = 7 * 24 * 3600
+var held = localCall(.failed)
+held.heldForCheck = true
+held.updatedAt = Date().addingTimeInterval(-(week * 4))
+var plainFailed = localCall(.failed)
+plainFailed.updatedAt = Date().addingTimeInterval(-(week * 4))
+check(sessionsToPrune([held], now: Date()).isEmpty, "a held session 4 weeks old is not pruned")
+check(sessionsToPrune([plainFailed], now: Date()).count == 1, "an ordinary failed session 4 weeks old is still pruned")
+let oldJSON = """
+{"id":"6F1B3C2A-1111-4222-8333-944455556666","stage":"failed","source":"call","phoneNumber":"1","attempts":0,"createdAt":0,"updatedAt":0}
+"""
+let decoded = try? JSONDecoder().decode(SessionRecord.self, from: Data(oldJSON.utf8))
+check(decoded != nil && decoded?.heldForCheck == false, "a record saved before 3.0.1 decodes with heldForCheck false")
 check(legacyLocalHeldMessage.contains("Salesforce") && legacyLocalHeldMessage.contains("Opnieuw proberen"), "the held call tells Kiran to check Salesforce first")
 check(cockpitStepLabel(status: "done", step: "dry_run") == "Klaar als proef (niets in Salesforce)", "menu label for a dry-run call")
 

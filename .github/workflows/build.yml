@@ -48,7 +48,7 @@ jobs:
           node-version: '24'
 
       - name: Install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Worker tests
         run: npm test

@@ -14,10 +14,35 @@ func chooseRoute(for record: SessionRecord) -> SessionRoute {
 /// stopped. It fails with this message, and Kiran's "Opnieuw proberen" sends it to the Worker.
 let legacyLocalHeldMessage = "Dit gesprek liep via de oude lokale verwerking, die er niet meer is. Kijk eerst in Salesforce of de call er al staat; zo niet, kies Opnieuw proberen (gaat via de CallBridge-server)."
 
-/// True for a session that the launch resume must hold instead of resending: a local call
-/// (not an NNO, which the backend still logs) that had not finished.
-func holdsLegacyLocalCall(_ action: ResumeAction) -> Bool {
-    action == .resendProcess
+/// "Opnieuw proberen" on a failed local call of an older build: what the backend ledger
+/// (GET /sessions/{client_ref}) says decides, so a call is never logged twice.
+enum LegacyRetryDecision: Equatable {
+    /// The ledger has the call Task: the call is in Salesforce already. Mark it done, keep the recording.
+    case alreadyLogged(taskID: String)
+    /// The ledger never saw this session: nothing was written, so it may go to the Worker.
+    case sendToWorker
+    /// Anything else (still running, a Salesforce step without an id, backend not reachable):
+    /// stay held with this message.
+    case hold(String)
+}
+
+/// Held on the first retry of an old local call whose ledger state is ambiguous.
+let legacyRetryCheckMessage = "Dit gesprek liep via de oude lokale verwerking en kan al in Salesforce staan. Kijk eerst in Salesforce; staat het er niet, kies dan nog een keer Opnieuw proberen."
+/// Held while the local backend does not answer: the ledger cannot be checked.
+let legacyRetryBackendDownMessage = "De lokale backend antwoordt niet, dus niet te controleren of dit gesprek al in Salesforce staat. Probeer het later opnieuw."
+
+/// `ledgerStage`, `step` and `taskID` come from GET /sessions/{client_ref}; a nil stage means
+/// the backend did not answer. `alreadyHeld` is true when Kiran was already told to check
+/// Salesforce (heldForCheck): a retry then counts as his confirmation.
+/// - a call Task id in the ledger always wins: already logged, never sent again;
+/// - "unknown": the ledger never saw the session, nothing was written, send it;
+/// - no answer: hold, the ledger cannot be checked;
+/// - anything else: hold once with the check message, send on the next retry.
+func legacyRetryDecision(ledgerStage: String?, step: String?, taskID: String?, alreadyHeld: Bool) -> LegacyRetryDecision {
+    if let task = taskID, !task.isEmpty { return .alreadyLogged(taskID: task) }
+    guard let stage = ledgerStage else { return .hold(legacyRetryBackendDownMessage) }
+    if stage == "unknown" { return .sendToWorker }
+    return alreadyHeld ? .sendToWorker : .hold(legacyRetryCheckMessage)
 }
 
 /// True when the string is present and not empty.

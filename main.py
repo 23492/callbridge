@@ -1,6 +1,5 @@
 import logging
 import os
-import subprocess
 import sys
 import threading
 import uuid
@@ -77,17 +76,6 @@ _processing_jobs: dict[str, dict] = {}
 _completed_jobs: deque = deque(maxlen=3)
 
 
-def _start_job(job_id: str):
-    with _jobs_lock:
-        _processing_jobs[job_id] = {"job_id": job_id, "contact_name": "Onbekend", "step": "starting"}
-
-
-def _update_job(job_id: str, **kwargs):
-    with _jobs_lock:
-        if job_id in _processing_jobs:
-            _processing_jobs[job_id].update(kwargs)
-
-
 def _display_name(name: str) -> str:
     """Menu label: in dry-run the entry carries fake DRYRUN ids, so mark it."""
     if dry_run_enabled():
@@ -95,29 +83,9 @@ def _display_name(name: str) -> str:
     return name
 
 
-def _complete_job(job_id: str, contact_name: str, contact_id: str, contact_type: str, task_id: str):
-    future_tasks = _fetch_future_tasks(contact_id)
-    with _jobs_lock:
-        _processing_jobs.pop(job_id, None)
-        _completed_jobs.appendleft({
-            "contact_name": _display_name(contact_name),
-            "contact_id": contact_id,
-            "contact_type": contact_type,
-            "task_id": task_id,
-            "future_tasks": future_tasks,
-        })
-
-
 def _fetch_future_tasks(record_id: str | None) -> list[dict]:
     """Open future tasks on the record (Who or What) owned by the API user."""
     return fetch_my_open_future_tasks(record_id)
-
-
-def _fail_job(job_id: str):
-    with _jobs_lock:
-        _processing_jobs.pop(job_id, None)
-
-
 
 
 def log_dry_run_state() -> None:
@@ -380,31 +348,6 @@ def _log_nno_checkpointed(ref: str, contact: dict, salesforce_id: str) -> tuple[
         except Exception as ledger_error:
             logger.error("Could not record failure for client_ref %s: %s", ref, ledger_error)
         raise HTTPException(status_code=502, detail=str(e))
-
-
-def _osa_str(value: str) -> str:
-    """Quote a value as an AppleScript string literal."""
-    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def _notify(message: str, sound: str | None = None):
-    # No shell: Salesforce names and exception text routinely contain quotes,
-    # which broke (or could inject into) the old os.system() command line.
-    script = f"display notification {_osa_str(message[:200])} with title \"Call Logger\""
-    if sound:
-        script += f" sound name {_osa_str(sound)}"
-    try:
-        subprocess.run(["/usr/bin/osascript", "-e", script], check=False, timeout=10)
-    except Exception:
-        pass
-
-
-def _notify_success(contact_name: str):
-    _notify(f"Call log aangemaakt voor {contact_name}")
-
-
-def _notify_error(message: str):
-    _notify(f"Fout: {message}", sound="Basso")
 
 
 if __name__ == "__main__":

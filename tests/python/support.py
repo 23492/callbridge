@@ -230,13 +230,12 @@ def patch_backend(test_case, fake, transcription=None, summary=None, actions=Non
     3.0.1 (the Worker transcribes and summarises); transcription, summary and actions are
     accepted and ignored so older call sites keep working.
 
-    Returns a dict of the started mocks (keys: raw_sf, user_id, notify).
+    Returns a dict of the started mocks (keys: raw_sf, user_id).
     """
 
     targets = {
         "raw_sf": mock.patch("services.salesforce._raw_sf", return_value=fake),
         "user_id": mock.patch("services.salesforce._get_user_id", return_value=API_USER_ID),
-        "notify": mock.patch("main._notify"),
     }
     started = {}
     for key, patcher in targets.items():

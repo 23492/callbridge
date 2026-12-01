@@ -583,6 +583,7 @@ final class DSHQueue {
             $0.error = nil
             $0.attempts = 0
             $0.nextAttemptAt = nil
+            $0.heldForCheck = false
         }
         kick()
     }
@@ -688,6 +689,8 @@ final class DSHQueue {
             if actionAfterNotFound(stage: current.stage) == .holdForCheck {
                 debugLog("DSHQueue: poll \(id) -> notFound in \(current.stage.rawValue), held for a check")
                 fail(id, message: notFoundHeldMessage)
+                // Kept until Kiran deletes it: never pruned with its recording (heldForCheck).
+                app.updateSession(id) { $0.heldForCheck = true }
                 return
             }
             // D-17b: the server lost the record; upload again with the same client_ref.

@@ -6,7 +6,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 
-from services.salesforce import dry_run_enabled, is_valid_sf_id
+from services.salesforce import dry_run_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 # client_ref becomes a filename: validate before any path is built (Pitfall 9).
 _CLIENT_REF_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Longer than the app's 7-day session retention (D-03), so any retry within
 # retention is still deduplicated.
@@ -95,26 +94,6 @@ def lookup(ref: str | None) -> dict | None:
     return entry if isinstance(entry, dict) else None
 
 
-def _transcript_path(ref: str) -> str:
-    if not is_valid_client_ref(ref):
-        raise ValueError(f"Invalid client_ref: {ref!r}")
-    return os.path.join(_ledger_dir(), f"{ref}.transcript.json")
-
-
-def save_transcript(ref: str | None, result: dict) -> None:
-    """Cache the transcription result, so a resume never pays AssemblyAI twice."""
-    if ref is None:
-        return
-    _atomic_write(_transcript_path(ref), result)
-
-
-def load_transcript(ref: str | None) -> dict | None:
-    if ref is None:
-        return None
-    result = _read_json(_transcript_path(ref))
-    return result if isinstance(result, dict) else None
-
-
 def checkpoint(ref: str | None, **fields) -> dict:
     """Merge fields into the entry for ref and write it atomically. Returns the entry.
 
@@ -155,38 +134,6 @@ def in_flight(ref: str) -> bool:
         return ref in _inflight
 
 
-# Secondary index: the same recording (audio SHA-256) logged to the same target
-# record from another session. The session id stays the primary key; a
-# different target never matches, so a deliberate pick of another contact
-# logs a new call.
-
-def _hash_path(sha256: str, target_id: str) -> str:
-    if not isinstance(sha256, str) or not _SHA256_RE.match(sha256):
-        raise ValueError(f"Invalid audio hash: {sha256!r}")
-    if not is_valid_sf_id(target_id):
-        raise ValueError(f"Invalid target id: {target_id!r}")
-    directory = os.path.join(_ledger_dir(), "by-hash")
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    return os.path.join(directory, f"{sha256}-{target_id}.json")
-
-
-def link_hash(sha256: str, target_id: str, ref: str) -> None:
-    """Point (sha256, target_id) at ref, replacing any earlier pointer."""
-    if not is_valid_client_ref(ref):
-        raise ValueError(f"Invalid client_ref: {ref!r}")
-    path = _hash_path(sha256, target_id)
-    with _ledger_lock:
-        _atomic_write(path, {"client_ref": ref})
-
-
-def lookup_by_hash(sha256: str, target_id: str) -> str | None:
-    data = _read_json(_hash_path(sha256, target_id))
-    if not isinstance(data, dict):
-        return None
-    ref = data.get("client_ref")
-    return ref if is_valid_client_ref(ref) else None
-
-
 def _parse_time(value) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value)
@@ -205,9 +152,10 @@ def _remove(path: str) -> None:
 
 
 def prune(now: datetime | None = None, max_age_days: int = RETENTION_DAYS) -> int:
-    """Remove entries (with their transcript and by-hash files) whose updated_at
-    is older than max_age_days, in the current namespace. Returns the number of
-    entries removed; never raises."""
+    """Remove entries whose updated_at is older than max_age_days, in the current
+    namespace. The transcript cache and the by-hash index of the local call pipeline (gone
+    since 3.0.1) are no longer written, but files left by older versions are still removed
+    with their entry. Returns the number of entries removed; never raises."""
     try:
         now = now or datetime.now(timezone.utc)
         cutoff = now - timedelta(days=max_age_days)

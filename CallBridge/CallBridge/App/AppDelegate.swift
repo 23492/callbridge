@@ -1272,10 +1272,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         for record in sessionStore.list() {
             switch resumeAction(for: record, now: now) {
             case .resendProcess:
-                // A local call of an older build: never resent by itself (legacyLocalHeldMessage).
+                // A local call of an older build: never resent by itself (legacyLocalHeldMessage),
+                // and kept until Kiran deletes it (heldForCheck).
                 updateSession(record.id) {
                     $0.stage = .failed
                     $0.error = legacyLocalHeldMessage
+                    $0.heldForCheck = true
                 }
             case .resendNNO:
                 pendingResumes.append(record.id)
@@ -1369,6 +1371,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             return
         }
         let target = retryStage(for: record)
+        if target != .loggingNNO {
+            // A local call of an older build: the backend ledger decides first (3.0.1).
+            retryLegacyLocalCall(record, audioPath: path)
+            return
+        }
         updateSession(id) {
             $0.stage = target
             $0.error = nil
@@ -1385,18 +1392,60 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             let contact = ContactInfo(id: contactID, name: record.contactName ?? "", type: record.contactType ?? "Contact",
                                       phone: nil, account_name: nil, account_id: nil)
             sendNNO(sessionID: id, contact: contact, audioPath: path)
-        } else {
-            // A local call of an older build: Kiran checked Salesforce, so it goes to the
-            // Worker now (the local pipeline is gone since 3.0.1).
-            var contact: ContactInfo?
-            if record.contactID != nil || record.contactName != nil {
-                contact = ContactInfo(id: record.contactID, name: record.contactName ?? "", type: record.contactType ?? "Contact",
-                                      phone: nil, account_name: nil, account_id: nil)
-            }
-            submitSession(sessionID: id, audioPath: path, phoneNumber: record.phoneNumber,
-                          contact: contact, direction: record.direction ?? "Outbound")
         }
         rebuildMenu()
+    }
+
+    /// "Opnieuw proberen" on a failed local call of an older build. The local pipeline is gone,
+    /// so it can only go to the Worker, but the old pipeline may have written its Task already.
+    /// GET /sessions/{client_ref} asks the backend ledger first; legacyRetryDecision (Core)
+    /// decides: already logged, send to the Worker, or stay held for Kiran's check.
+    private func retryLegacyLocalCall(_ record: SessionRecord, audioPath: String) {
+        let id = record.id
+        guard let url = URL(string: "\(serverURL)/sessions/\(id.uuidString)") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let http = response as? HTTPURLResponse
+            let answer: SessionStatusResponse? = (error == nil && http?.statusCode == 200)
+                ? data.flatMap { try? JSONDecoder().decode(SessionStatusResponse.self, from: $0) } : nil
+            DispatchQueue.main.async {
+                guard let current = self.sessionStore.load(id), current.stage == .failed else { return }
+                let decision = legacyRetryDecision(ledgerStage: answer?.stage, step: answer?.step,
+                                                   taskID: answer?.task_id, alreadyHeld: current.heldForCheck)
+                debugLog("retryLegacyLocalCall: \(id) ledger \(answer?.stage ?? "no answer") -> \(decision)")
+                switch decision {
+                case .alreadyLogged(let taskID):
+                    // In Salesforce already: done, recording kept (Kiran deletes it himself).
+                    self.updateSession(id) {
+                        $0.stage = .done
+                        $0.taskID = taskID
+                        $0.error = nil
+                        $0.heldForCheck = false
+                    }
+                    self.showNotification(title: "CallBridge", message: "Dit gesprek stond al in Salesforce; niet opnieuw verstuurd")
+                case .hold(let message):
+                    self.updateSession(id) {
+                        $0.error = message
+                        $0.heldForCheck = true
+                    }
+                    self.showNotification(title: "CallBridge", message: message)
+                case .sendToWorker:
+                    self.updateSession(id) {
+                        $0.error = nil
+                        $0.heldForCheck = false
+                    }
+                    var contact: ContactInfo?
+                    if current.contactID != nil || current.contactName != nil {
+                        contact = ContactInfo(id: current.contactID, name: current.contactName ?? "", type: current.contactType ?? "Contact",
+                                              phone: nil, account_name: nil, account_id: nil)
+                    }
+                    self.submitSession(sessionID: id, audioPath: audioPath, phoneNumber: current.phoneNumber,
+                                       contact: contact, direction: current.direction ?? "Outbound")
+                }
+                self.rebuildMenu()
+            }
+        }.resume()
     }
 
     /// "Mislukt (n)" → "Verwijderen": the session's own recording goes to the Trash, then
@@ -1446,6 +1495,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
                 updateSession(id) {
                     $0.stage = .failed
                     $0.error = legacyLocalHeldMessage
+                    $0.heldForCheck = true
                 }
             }
         }
