@@ -26,7 +26,7 @@ run_worker_first = true
 binding = "DB"
 database_name = "callbridge"
 # PLACEHOLDER: de database_id uit `wrangler d1 create callbridge` (geen geheim). scripts/deploy-worker.sh vult hem in.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "b1e6f241-6e0e-46f6-bb05-2620a645c922"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
@@ -53,6 +53,6 @@ GEMINI_MODEL = "gemini-3-flash-preview"
 # vult hem in vanuit de omgevingsvariabele ACCESS_AUD.
 ALLOWED_EMAIL = "kiran.knoppert@welisa.com"
 ACCESS_TEAM_DOMAIN = "knoppsmart.cloudflareaccess.com"
-ACCESS_AUD = "PLACEHOLDER-access-aud"
-# Optioneel: de client-id van een Access service token voor CallBridge, als dat later de browserlogin vervangt.
-CALLBRIDGE_ACCESS_CLIENT_ID = ""
+ACCESS_AUD = "1db767dd8795d61e241e75d5daf31e9fcfe67db88b13c331ba5cd103dfee9342"
+# De client-id (geen geheim) van het Access service token "CallBridge Mac-app"; het secret staat alleen in de app.
+CALLBRIDGE_ACCESS_CLIENT_ID = "0266749cf695f2d419da6fa34cfeb996.access"

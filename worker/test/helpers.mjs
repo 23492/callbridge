@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
+export const BOT_TOKEN = 'test-bot-token-0123456789abcdefghijklmnop'
+
 export function createMocks() {
   const m = {
     calls: [], // every outbound request: { method, url, host, body? }
@@ -28,6 +30,9 @@ export function createMocks() {
       { description: 'Follow-up call', due_date: '2027-01-08', is_follow_up_call: true },
     ],
     gemini503: 0,
+    hooks: [], // every POST to the Orca job webhook (parsed JSON body)
+    hookStatus: 200, // what the webhook answers
+    autoBot: true, // cronUntilSettled plays the Orca bot: fetch every open job and deliver summary + actions
     refreshToken: 'test-refresh-token-0123456789',
     tokenError: null, // e.g. 'invalid_grant': the token endpoint refuses
     tokenRequests: [], // every exchange (form fields)
@@ -120,6 +125,10 @@ function outbound(mocks) {
       }
     }
     if (url.host === 'flag.example.test') return jsonRes(200, { ok: true })
+    if (url.host === 'orca.example.test') {
+      mocks.hooks.push(JSON.parse(body))
+      return jsonRes(mocks.hookStatus, { ok: mocks.hookStatus < 300 })
+    }
     throw new Error(`unexpected outbound fetch to ${url.host}${url.pathname}`)
   }
 }
@@ -146,6 +155,8 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
       ALLOWED_EMAIL: 'kiran@example.test',
       ASSEMBLYAI_API_KEY: 'test-aai-key',
       GEMINI_API_KEY: 'test-gemini-key',
+      ORCA_JOB_WEBHOOK_URL: 'https://orca.example.test/hook',
+      BOT_API_TOKEN: BOT_TOKEN,
       ...bindings,
     },
     }],
@@ -201,13 +212,47 @@ export const upload = (t, token, fields, audio, opts) => {
 
 export const getCallJson = async (t, token, ref) => (await (await t.fetch(`/api/callbridge/v1/calls/${ref}`, { headers: { authorization: `Bearer ${token}` } })).json()).data
 
-/** Runs the cron until the call settles (or n ticks). */
+/** The bot-API as the Orca bot calls it (bearer BOT_API_TOKEN; Access is skipped in tests). */
+export const botFetch = (t, path, init = {}, token = BOT_TOKEN) => t.fetch(`/api/bot${path}`, { ...init, headers: { ...(init.headers ?? {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(init.body ? { 'content-type': 'application/json' } : {}) } })
+export const botJobs = async (t, status = 'open') => (await (await botFetch(t, `/jobs?status=${status}`)).json()).jobs ?? []
+export const botFacts = async (t, id) => (await botFetch(t, `/jobs/${id}`)).json()
+export async function botDeliver(t, id, result) {
+  const res = await botFetch(t, `/jobs/${id}/result`, { method: 'POST', body: JSON.stringify(result) })
+  return { status: res.status, body: await res.json() }
+}
+
+/** What the bot delivers by default: the summary and the action items of the mocks. */
+export const goodResult = (mocks) => ({ summary: mocks.summary, actions: mocks.actions })
+
+/** Plays the Orca bot once: every open job is fetched and answered with goodResult. */
+export async function playBot(t) {
+  for (const j of [...(await botJobs(t, 'open')), ...(await botJobs(t, 'bezig'))]) {
+    await botFacts(t, j.id)
+    await botDeliver(t, j.id, goodResult(t.mocks))
+  }
+}
+
+/** Runs the cron until the call settles (or n ticks). With mocks.autoBot the bot answers every job in between. */
 export async function cronUntilSettled(t, token, ref, n = 40) {
   const worker = await t.mf.getWorker()
   let view
   for (let i = 0; i < n; i++) {
     view = await getCallJson(t, token, ref)
     if (['done', 'failed', 'duplicate'].includes(view.status)) return view
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: new Date() })
+    await new Promise((r) => setTimeout(r, 50))
+    if (t.mocks.autoBot) await playBot(t)
+  }
+  return getCallJson(t, token, ref)
+}
+
+/** Runs the cron until the call reaches one of the given status/step pairs, e.g. 'summarizing/waiting_for_summary'. */
+export async function cronUntil(t, token, ref, want, n = 40) {
+  const worker = await t.mf.getWorker()
+  let view
+  for (let i = 0; i < n; i++) {
+    view = await getCallJson(t, token, ref)
+    if (want.includes(`${view.status}/${view.step}`)) return view
     await worker.scheduled({ cron: '* * * * *', scheduledTime: new Date() })
     await new Promise((r) => setTimeout(r, 50))
   }
