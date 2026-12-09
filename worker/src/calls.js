@@ -11,7 +11,7 @@
 import { bearerOf, pair, requireAppAccess, verifyClient } from './access.js'
 import { boundaryOf, MultipartError, readMultipart } from './multipart.js'
 import { advance } from './pipeline.js'
-import { ContactError, createSalesforce, dryRun, hasTarget, RECORD_TYPES, DIRECTIONS, resolveContact, sanitizePhone, targetOf } from './salesforce.js'
+import { ContactError, createSalesforce, dryRun, hasTarget, isTestCall, TEST_CALL_LINE, RECORD_TYPES, DIRECTIONS, resolveContact, sanitizePhone, targetOf } from './salesforce.js'
 import { handleTest } from './testroutes.js'
 import { HttpError, isClientRef, isSfId, json, nowIso, parseJson, randomId, hex } from './util.js'
 
@@ -279,6 +279,8 @@ export async function retryCall(env, ctx, ref) {
   const row = await getCall(env, ref)
   if (!row) return fail(404, 'not_found', LINES.notFound)
   if (row.status !== 'failed') return row.status === 'duplicate' ? ok(200, callView(row)) : fail(409, 'conflict', LINES.notFailed)
+  // A test call is retried only in dry-run; live it would reach Salesforce.
+  if (isTestCall(row) && !dryRun(env)) return fail(409, 'conflict', TEST_CALL_LINE)
   const step = row.failed_step && row.failed_step !== 'unknown' ? row.failed_step : 'uploading'
   // A retry at summarizing lets go of the failed job, so the next step makes and notifies a new one.
   const res = await env.DB.prepare("UPDATE calls SET status = ?, failed_step = NULL, error = NULL, attempts = 0, summary_job_id = CASE WHEN ? = 'summarizing' THEN NULL ELSE summary_job_id END, updated_at = ? WHERE client_ref = ? AND status = 'failed'").bind(step, step, nowIso(), ref).run()
@@ -290,8 +292,10 @@ export async function retryCall(env, ctx, ref) {
 // ---------- reprocess (status page) ----------
 
 /** True when a done call may be processed again: it waits for an account, or it was only logged in dry-run. */
-export function reprocessable(row) {
+export function reprocessable(row, env) {
   if (row?.status !== 'done' || !row.summary) return false
+  // A test call may only be processed again in dry-run, so it can never be written for real.
+  if (isTestCall(row) && !dryRun(env)) return false
   const { step } = statusOf(row)
   return step === 'waiting_for_account' || step === 'dry_run'
 }
@@ -304,7 +308,8 @@ export function reprocessable(row) {
 export async function reprocessCall(env, ctx, ref) {
   const row = await getCall(env, ref)
   if (!row) return { status: 404, body: { error: { code: 'not_found', message: LINES.notFound } } }
-  if (!reprocessable(row)) return { status: 409, body: { error: { code: 'conflict', message: 'Alleen een gesprek dat op een account wacht of alleen in dry-run gelogd is, kan opnieuw verwerkt worden.' } } }
+  if (isTestCall(row) && !dryRun(env)) return { status: 409, body: { error: { code: 'conflict', message: TEST_CALL_LINE } } }
+  if (!reprocessable(row, env)) return { status: 409, body: { error: { code: 'conflict', message: 'Alleen een gesprek dat op een account wacht of alleen in dry-run gelogd is, kan opnieuw verwerkt worden.' } } }
   let found
   try {
     found = await resolveContact(env, createSalesforce(env), { salesforceId: row.sf_id, salesforceType: row.sf_type, phone: row.phone })

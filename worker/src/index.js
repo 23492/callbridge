@@ -18,7 +18,7 @@ import { HttpError, isClientRef, json, parseJson } from './util.js'
 
 const V1 = /^\/(?:cockpit\/)?api\/callbridge\/v1\/(.*)$/
 
-function listItem(row) {
+function listItem(row, env) {
   const view = callView(row)
   const contact = parseJson(row.contact)
   return {
@@ -33,7 +33,7 @@ function listItem(row) {
     step: view.step,
     error: row.status === 'failed' ? row.error : null,
     retry: view.retry,
-    reprocess: reprocessable(row),
+    reprocess: reprocessable(row, env),
     attempts: row.attempts,
     duplicateOf: row.duplicate_of,
   }
@@ -81,7 +81,7 @@ async function api(request, env, ctx, path) {
   const method = request.method
   if (path === 'overview' && method === 'GET') {
     const rows = (await env.DB.prepare('SELECT * FROM calls ORDER BY created_at DESC LIMIT 100').all()).results ?? []
-    return json(200, { version: VERSION, switch: env.CALLBRIDGE_SWITCH === 'live' ? 'live' : 'off', dryRun: dryRun(env), reads: readsOn(env), sfAuthError: await authProblem(env), paired: await pairedCount(env), calls: rows.map(listItem) })
+    return json(200, { version: VERSION, switch: env.CALLBRIDGE_SWITCH === 'live' ? 'live' : 'off', dryRun: dryRun(env), reads: readsOn(env), sfAuthError: await authProblem(env), paired: await pairedCount(env), calls: rows.map((r) => listItem(r, env)) })
   }
   const rp = /^calls\/([^/]+)\/reprocess$/.exec(path)
   if (rp && isClientRef(rp[1]) && method === 'POST') {
@@ -100,7 +100,7 @@ async function api(request, env, ctx, path) {
       if (!row) throw new HttpError(404, 'Dit gesprek bestaat niet.', 'not_found')
       const log = (await env.DB.prepare('SELECT seq, at, op, sobject, record_id, payload, dry_run FROM sf_log WHERE client_ref = ? ORDER BY seq').bind(m[1]).all()).results ?? []
       return json(200, {
-        ...listItem(row),
+        ...listItem(row, env),
         contact: parseJson(row.contact),
         via: row.via,
         summary: row.summary,

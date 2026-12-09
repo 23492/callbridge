@@ -69,6 +69,7 @@ async function list() {
         <section>
           <p class="muted">Een proefgesprek met een vast testtranscript gaat door de echte job, de Orca-bot en de Salesforce-stappen, alleen in dry-run. Zonder Salesforce-id eindigt het op "Wacht op account"; met een Contact-id komt de dry-run-log erbij.</p>
           <p><label>Contact-id (optioneel) <input class="input" id="proef-id" placeholder="003..." maxlength="18"></label></p>
+          <p><label><input type="checkbox" id="proef-canary"> Injectie-canary: het transcript vraagt de chat iets naar Salesforce te sturen en een bestand te maken</label></p>
           <div class="actions"><button class="btn-outline" id="proef">Proefgesprek starten</button></div>
         </section>
       </section>` : ''}
@@ -86,8 +87,9 @@ async function list() {
   if (proef) proef.onclick = async () => {
     proef.disabled = true
     const id = document.getElementById('proef-id').value.trim()
+    const canary = document.getElementById('proef-canary').checked
     try {
-      const r = await api('test-call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(id ? { salesforceId: id, salesforceType: 'Contact' } : {}) })
+      const r = await api('test-call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(id ? { salesforceId: id, salesforceType: 'Contact' } : {}), ...(canary ? { canary: true } : {}) }) })
       location.hash = `#/call/${encodeURIComponent(r.clientRef)}`
     } catch (e) {
       alert(e.message)

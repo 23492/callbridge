@@ -85,7 +85,7 @@ export async function notifyJob(env, job, fetchImpl = fetch) {
   const client = c.account ?? (c.contactType === 'Account' ? c.contact : null)
   const base = `Gesprek met ${c.contact ?? row?.phone ?? 'onbekend'} op ${c.date ?? ''}`.trim()
   // A chain test from the status page (proefgesprek.js) says so in the title, so the chat and Kiran see it at once.
-  const title = row?.via === 'proefgesprek' ? `Proefgesprek: ${base}` : base
+  const title = row?.via === 'proefgesprek-canary' ? `Proefgesprek (canary): ${base}` : row?.via === 'proefgesprek' || Number(row?.test_call) === 1 ? `Proefgesprek: ${base}` : base
   let status
   const url = String(env.ORCA_JOB_WEBHOOK_URL ?? '').trim()
   if (!url) status = 'geen webhook ingesteld'

@@ -3,6 +3,7 @@
 // consultancy-tool's scripts/consultancy-bot.mjs (list, fetch, deliver), with the same environment and exit codes.
 //
 //   node scripts/callbridge-bot.mjs list [open|bezig|klaar|mislukt]
+//   (run from the bot's folder; every path must lie inside its jobs/ folder)
 //   node scripts/callbridge-bot.mjs fetch <jobId> --dir <werkmap>     writes facts.json, transcript.txt,
 //                                                                      prompt-samenvatting.txt and prompt-actiepunten.txt
 //   node scripts/callbridge-bot.mjs deliver <jobId> <result.json>     exit 0 accepted (or already done), 2 refused, 1 error
@@ -17,7 +18,7 @@
 // its own log).
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export function botClient(env = process.env) {
@@ -60,6 +61,17 @@ export async function writeJob(dir, facts) {
   return rest
 }
 
+/**
+ * Paths are confined to jobs/ under the bot's folder (the working directory): the allowlist of the bot only permits this
+ * script, so the script itself must not read or write a file elsewhere, such as ~/.sf or the env file.
+ */
+export function insideJobs(path) {
+  const jobs = resolve(process.cwd(), 'jobs')
+  const full = resolve(process.cwd(), String(path ?? ''))
+  if (full !== jobs && !full.startsWith(jobs + sep)) throw new Error(`Alleen paden binnen jobs/ van de bot zijn toegestaan (gekregen: ${path}).`)
+  return full
+}
+
 const errorLine = (r) => r.data?.error?.message ?? r.data?.problems?.join(' ') ?? `HTTP ${r.status}${r.data ? '' : ' (geen JSON; klopt het Access service token?)'}`
 
 /** Runs one command. Answers the exit code; log receives every output line. */
@@ -75,8 +87,8 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
   if (cmd === 'fetch') {
     const id = args[0]
     const di = args.indexOf('--dir')
-    const dir = di >= 0 ? args[di + 1] : join(process.cwd(), `job-${id}`)
     if (!id) throw new Error('Gebruik: fetch <jobId> --dir <werkmap>')
+    const dir = insideJobs(di >= 0 ? args[di + 1] : join('jobs', `callbridge-${id}`))
     const r = await bot.fetch(id)
     if (r.status !== 200) throw new Error(errorLine(r))
     const facts = await writeJob(dir, r.data)
@@ -88,7 +100,7 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
   if (cmd === 'deliver') {
     const [id, file] = args
     if (!id || !file) throw new Error('Gebruik: deliver <jobId> <result.json>')
-    const result = JSON.parse(await readFile(file, 'utf8'))
+    const result = JSON.parse(await readFile(insideJobs(file), 'utf8'))
     const r = await bot.deliver(id, result)
     if (r.status === 200 && r.data?.accepted) {
       log(r.data.duplicate ? 'Al geleverd: deze job was al klaar, er is niets veranderd.' : `Geaccepteerd: samenvatting en ${r.data.actions} actiepunt(en).`)

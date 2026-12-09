@@ -23,6 +23,8 @@ import {
   dryRun,
   hasTarget,
   isFollowupSubject,
+  isTestCall,
+  TEST_CALL_LINE,
   linkPayload,
   lostTaskSoql,
   noteRecord,
@@ -99,6 +101,8 @@ async function stepSummarize(env, row) {
 }
 
 async function stepWrite(env, row) {
+  // A test call never reaches Salesforce: with dry-run off it fails here, before any lookup or write.
+  if (!dryRun(env) && isTestCall(row)) throw new SalesforceError(TEST_CALL_LINE, false)
   const ref = row.client_ref
   const contact = parseJson(row.contact)
   const transcript = parseJson(row.transcript, {})

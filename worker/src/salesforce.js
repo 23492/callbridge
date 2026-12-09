@@ -319,6 +319,10 @@ export function lostTaskSoql(whoOrWhat, sinceIso, ownerId) {
  * create or update one record. Dry-run (default): nothing leaves the Worker; the payload goes to sf_log and a fake id
  * comes back. Live: the record is written through sf and logged in sf_log with dry_run 0.
  */
+/** A test call (proefgesprek.js, migration 0004): marked for good, and its client_ref starts with PROEF-. */
+export const isTestCall = (row) => Number(row?.test_call) === 1 || String(row?.client_ref ?? '').startsWith('PROEF-')
+export const TEST_CALL_LINE = 'Dit is een proefgesprek; een proefgesprek gaat nooit naar Salesforce.'
+
 export async function sfWrite(env, sf, clientRef, op, sobject, payload, recordId = null) {
   if (op !== 'create' && op !== 'update') throw new Error(`unsupported op ${op}`)
   const at = nowIso()
@@ -332,6 +336,9 @@ export async function sfWrite(env, sf, clientRef, op, sobject, payload, recordId
     console.log(`DRY-RUN ${op} ${sobject} ${fake} fields=${Object.keys(payload).join(',')} ref=${clientRef}`)
     return fake
   }
+  // The last line of defence: a live write for a test call is refused here, whatever path led to it.
+  const row = await env.DB.prepare('SELECT client_ref, test_call FROM calls WHERE client_ref = ?').bind(clientRef).first()
+  if (isTestCall(row ?? { client_ref: clientRef })) throw new SalesforceError(TEST_CALL_LINE, false)
   if (!sf) throw new SalesforceError('Salesforce is niet ingesteld.', false)
   const id = op === 'create' ? await sf.create(sobject, payload) : await sf.update(sobject, recordId, payload)
   if (!isSfId(id)) throw new SalesforceError('Salesforce gaf geen id terug.')
