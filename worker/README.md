@@ -21,6 +21,8 @@ Een kleine Cloudflare Worker die de rol van de DSH-cockpit overneemt voor CallBr
 | `scripts/sf-login-worker.sh`, `scripts/sf_login_worker.py` | eigen Salesforce-login voor de Worker via een gekopieerd redirect-adres, refresh token naar het secret |
 | `scripts/put-secrets.sh` | de overige secrets: Kiran plakt alleen de waarde, verborgen |
 | `scripts/callbridge-bot.mjs` | CLI voor de Orca-bot: `list`, `fetch`, `deliver` tegen de bot-API |
+| `scripts/bot-env-setup.sh` | schrijft het env-bestand van de bot; Kiran plakt de client-id en het secret van het Access service token, verborgen |
+| `src/proefgesprek.js` | de kettingtest zonder echt gesprek (statuspagina, alleen in dry-run) |
 | `scripts/test-scripts.sh`, `scripts/test_sf_login.py` | test de scripts tegen nagebootste Salesforce, `wrangler` en `curl` |
 
 ## Lokaal
@@ -55,7 +57,7 @@ Secrets (nooit in een bestand of in git, altijd via stdin): `ASSEMBLYAI_API_KEY`
 
 ## Samenvatten door de Orca-bot
 
-Sinds 2026-12-09 vat een Orca-chat het gesprek samen in plaats van Gemini, naar het job-patroon van de consultancy-tool. In stap `summarizing` maakt de Worker een job (`jobs`-tabel) en post `{ jobId, kind: 'callbridge-samenvatting', client, title, modelHint }` naar `ORCA_JOB_WEBHOOK_URL`, nooit transcripttekst. Het gesprek staat dan op status `summarizing`, stap `waiting_for_summary` ("Wacht op samenvatting"). De bot haalt de job op met `GET /api/bot/jobs/:id` (transcript, de prompts uit `prompts.js` precies zoals Gemini ze kreeg, en het uitvoerformaat) en levert met `POST /api/bot/jobs/:id/result` `{ summary, actions }`. De Worker controleert de levering tegen hetzelfde schema als de Gemini-uitvoer; een ongeldige levering wordt geweigerd met de reden, na drie weigeringen is het gesprek mislukt. Zonder levering binnen `SUMMARY_TIMEOUT_MINUTES` ook. Een tweede levering voor een job die al klaar is, wordt genegeerd. Daarna gaat het gesprek door naar de Salesforce-stappen (dry-run zolang `SF_DRY_RUN` niet `false` is). De bot-API vraagt de bearer `BOT_API_TOKEN` en het Access service token met client-id `BOT_ACCESS_CLIENT_ID`. De prompt voor de Orca-automation staat in [`../docs/orca-automation-samenvatten.md`](../docs/orca-automation-samenvatten.md).
+Sinds 2026-12-09 vat een Orca-chat het gesprek samen in plaats van Gemini, naar het job-patroon van de consultancy-tool. In stap `summarizing` maakt de Worker een job (`jobs`-tabel) en post `{ jobId, kind: 'callbridge-samenvatting', client, title, modelHint }` naar `ORCA_JOB_WEBHOOK_URL`, nooit transcripttekst. Het gesprek staat dan op status `summarizing`, stap `waiting_for_summary` ("Wacht op samenvatting"). De bot haalt de job op met `GET /api/bot/jobs/:id` (de prompts uit `prompts.js` met het transcript als ge-escapete JSON-string, en het uitvoerformaat) en levert met `POST /api/bot/jobs/:id/result` `{ summary, actions }`. De Worker controleert de levering tegen hetzelfde schema als de Gemini-uitvoer, weigert onbekende velden en leveringen boven 256 KB; een ongeldige levering wordt geweigerd met de reden, na drie weigeringen is het gesprek mislukt. Zonder levering binnen `SUMMARY_TIMEOUT_MINUTES` ook. Een tweede levering voor een job die al klaar is, wordt genegeerd. Daarna gaat het gesprek door naar de Salesforce-stappen (dry-run zolang `SF_DRY_RUN` niet `false` is). De bot-API vraagt de bearer `BOT_API_TOKEN` en het Access service token met client-id `BOT_ACCESS_CLIENT_ID`. De prompt voor de Orca-automation staat in [`../docs/orca-automation-samenvatten.md`](../docs/orca-automation-samenvatten.md).
 
 ## Deploy
 

@@ -10,8 +10,9 @@
 import { makePairCode, pairedCount, requireBot, requireUser, revokeAll } from './access.js'
 import { callView, fail, getCall, reprocessable, reprocessCall, retryCall, statusOf, v1, VERSION } from './calls.js'
 import { receiveFlag } from './flag.js'
-import { deliverJob, getJob, jobFacts, notifyJob } from './jobs.js'
+import { BODY_MAX, deliverJob, getJob, jobFacts, notifyJob } from './jobs.js'
 import { tick } from './pipeline.js'
+import { startTestCall } from './proefgesprek.js'
 import { authProblem, createSalesforce, dryRun, readsOn, SalesforceError } from './salesforce.js'
 import { HttpError, isClientRef, json, parseJson } from './util.js'
 
@@ -40,9 +41,14 @@ function listItem(row) {
 
 const jobView = (j) => (j ? { id: j.id, kind: j.kind, status: j.status, refusals: j.refusals, lastRefusal: parseJson(j.last_refusal, null), error: j.error, modelHint: j.model_hint, notifyStatus: j.notify_status, notifiedAt: j.notified_at, createdAt: j.created_at, doneAt: j.done_at } : null)
 
+/** A delivery of the bot: at most BODY_MAX bytes, read as text first so a large body is refused before parsing. */
 async function readBody(request) {
+  const tooLarge = () => new HttpError(413, `De levering is te groot (hooguit ${BODY_MAX / 1024} KB).`, 'too_large')
+  if (Number(request.headers.get('content-length') ?? 0) > BODY_MAX) throw tooLarge()
+  const text = await request.text()
+  if (new TextEncoder().encode(text).length > BODY_MAX) throw tooLarge()
   try {
-    return await request.json()
+    return JSON.parse(text)
   } catch {
     throw new HttpError(400, 'De body moet geldige JSON zijn.', 'bad_request')
   }
@@ -125,6 +131,8 @@ async function api(request, env, ctx, path) {
     if (job.status === 'klaar' || job.status === 'mislukt') throw new HttpError(409, `Deze job is al ${job.status}.`, 'conflict')
     return json(200, { notify: await notifyJob(env, job) })
   }
+  // The chain test without a real call (proefgesprek.js): only in dry-run.
+  if (path === 'test-call' && method === 'POST') return json(200, await startTestCall(env, await readBody(request)))
   if (path === 'pair-code' && method === 'POST') return json(200, await makePairCode(env))
   if (path === 'revoke' && method === 'POST') {
     await revokeAll(env)

@@ -74,6 +74,22 @@ check "put-secrets: nothing to do when all secrets exist" '[[ "$out" == *"Alle s
 rm -f "$W/log/secret-"*
 : > "$W/log/wrangler"
 
+# ---------- bot-env-setup.sh ----------
+CID='0123456789abcdef0123456789abcdef.access'
+CSEC='cf-secret-0123456789-abcdefghijklmnopqrstuvwxyz'
+printf '%s' 'bot-token-0123456789-abcdefghijklmnopqrstuvwxyz' > "$W/bot-token"
+run_env() { HOME="$W/home" BOT_TOKEN_FILE="$W/bot-token" "$HERE/bot-env-setup.sh" "$@" 2>&1; }
+out=$(printf '%s\n%s\n' "$CID" "$CSEC" | run_env) || { bad "bot-env-setup exit"; echo "$out"; }
+ENVF="$W/home/.config/callbridge-bot/callbridge-bot.env"
+check "bot-env-setup: writes the four values" 'grep -qx "CALLBRIDGE_URL=https://callbridge.knoppsmart.com" "$ENVF" && grep -qx "CALLBRIDGE_BOT_TOKEN=bot-token-0123456789-abcdefghijklmnopqrstuvwxyz" "$ENVF" && grep -qx "CF_ACCESS_CLIENT_ID=$CID" "$ENVF" && grep -qx "CF_ACCESS_CLIENT_SECRET=$CSEC" "$ENVF"'
+check "bot-env-setup: mode 600" '[[ "$(stat -c %a "$ENVF")" == 600 ]]'
+check "bot-env-setup: no secret or token in the output, only the client id" '[[ "$out" != *cf-secret* && "$out" != *bot-token-0123* && "$out" == *"BOT_ACCESS_CLIENT_ID = \"$CID\""* ]]'
+cp "$ENVF" "$W/env-good"
+out=$(printf 'geen-id\n%s\n' "$CSEC" | run_env) && bad "bot-env-setup: a bad client id must fail" || ok "bot-env-setup: refuses a bad client id"
+out=$(printf '%s\nkort\n' "$CID" | run_env) && bad "bot-env-setup: a short secret must fail" || ok "bot-env-setup: refuses a short secret"
+check "bot-env-setup: a refused run leaves the good file alone and no temp file" 'cmp -s "$ENVF" "$W/env-good" && [[ -z "$(ls -A "$W/home/.config/callbridge-bot" | grep -v "^callbridge-bot.env$")" ]]'
+out=$(printf '%s\n%s\n' "$CID" "$CSEC" | HOME="$W/home" BOT_TOKEN_FILE="$W/missing" "$HERE/bot-env-setup.sh" 2>&1) && bad "bot-env-setup: a missing token must fail" || ok "bot-env-setup: stops without a bot token"
+
 # ---------- deploy-worker.sh ----------
 # The committed wrangler.toml carries the deployed database id and Access AUD; the script tests start from the
 # placeholders, as before the first deploy.

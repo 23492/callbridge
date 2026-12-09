@@ -1,6 +1,6 @@
 # CallBridge
 
-A macOS menu-bar app that automatically logs phone calls to Salesforce. It intercepts `tel://` calls, records them through Audio Hijack, transcribes (AssemblyAI), summarizes + extracts action items (Google Gemini), and writes a Call Log task + transcript note back to Salesforce.
+A macOS menu-bar app that automatically logs phone calls to Salesforce. It intercepts `tel://` calls, records them through Audio Hijack, and sends the recording to the CallBridge-Worker (`worker/`), which transcribes it (AssemblyAI), has an Orca chat write the summary and action items, and writes a Call Log task + transcript note back to Salesforce.
 
 The app **bundles and supervises its own Python backend** (nothing separate to install or keep running) and stores **all credentials in the macOS Keychain**.
 
@@ -15,7 +15,7 @@ The app **bundles and supervises its own Python backend** (nothing separate to i
 - **macOS 13** or later
 - **[Audio Hijack](https://rogueamoeba.com/audiohijack/)** (Rogue Amoeba) with a session named **`Voice Chat`** that records to `~/Auto Logger Recordings`
 - To build from source: **Xcode Command Line Tools** (`xcode-select --install`) and **Python 3.10+**
-- Credentials: a Salesforce username + password + security token, an **AssemblyAI** API key, and a **Google Gemini** API key
+- Credentials: a Salesforce username + password + security token, and the Access service token for the CallBridge-Worker. The AssemblyAI key lives in the Worker; there is no Gemini key any more.
 
 ## Install (build from source)
 
@@ -50,7 +50,7 @@ open /Applications/CallBridge.app
 ## First launch
 
 1. **Gatekeeper** — the app isn't notarized yet, so macOS will warn. Right-click it in `/Applications` → **Open** (once), or go to System Settings → Privacy & Security → **Open Anyway**.
-2. **Enter credentials** — a Settings window opens automatically whenever credentials are missing or the Salesforce login fails. Enter your Salesforce username/password/token + AssemblyAI key + Gemini key, then click **Valideer**. They're validated against Salesforce (read-only) and saved to the Keychain. You can reopen it any time from the menu-bar **Instellingen…** item.
+2. **Enter credentials** — a Settings window opens automatically whenever credentials are missing or the Salesforce login fails. Enter your Salesforce username/password/token and the Access service token for the Worker, then click **Valideer**. They're validated against Salesforce (read-only) and saved to the Keychain. You can reopen it any time from the menu-bar **Instellingen…** item.
 3. **Audio Hijack** — make sure Audio Hijack is running with the `Voice Chat` session.
 
 The backend starts automatically with the app — there is nothing else to launch.

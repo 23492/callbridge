@@ -64,6 +64,14 @@ async function list() {
           ${o.calls.length ? `<table class="table"><thead><tr><th>Gesprek</th><th>Met</th><th>Status</th><th>Fout</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">Nog geen gesprekken ontvangen.</p>'}
         </section>
       </section>
+      ${o.dryRun ? `<section class="card" data-component="proefgesprek">
+        <header><h2>Kettingtest</h2></header>
+        <section>
+          <p class="muted">Een proefgesprek met een vast testtranscript gaat door de echte job, de Orca-bot en de Salesforce-stappen, alleen in dry-run. Zonder Salesforce-id eindigt het op "Wacht op account"; met een Contact-id komt de dry-run-log erbij.</p>
+          <p><label>Contact-id (optioneel) <input class="input" id="proef-id" placeholder="003..." maxlength="18"></label></p>
+          <div class="actions"><button class="btn-outline" id="proef">Proefgesprek starten</button></div>
+        </section>
+      </section>` : ''}
       <section class="card" data-component="koppelen">
         <header><h2>CallBridge koppelen</h2></header>
         <section>
@@ -74,6 +82,18 @@ async function list() {
       </section>
     </div>`
   document.getElementById('refresh').onclick = render
+  const proef = document.getElementById('proef')
+  if (proef) proef.onclick = async () => {
+    proef.disabled = true
+    const id = document.getElementById('proef-id').value.trim()
+    try {
+      const r = await api('test-call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(id ? { salesforceId: id, salesforceType: 'Contact' } : {}) })
+      location.hash = `#/call/${encodeURIComponent(r.clientRef)}`
+    } catch (e) {
+      alert(e.message)
+      proef.disabled = false
+    }
+  }
   document.getElementById('pair').onclick = async () => {
     const r = await api('pair-code', { method: 'POST' })
     document.getElementById('code').innerHTML = `Koppelcode: <strong class="tui-num">${esc(r.code)}</strong> <span class="muted">(geldig tot ${esc(when(r.expiresAt))})</span>`

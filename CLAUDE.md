@@ -15,8 +15,8 @@ Three-tier system: macOS app (Swift) → Python backend (FastAPI) → Salesforce
 ### Python Backend (FastAPI)
 
 - **Entry**: `main.py` — runs via uvicorn on port 8765
-- **Services**: `services/salesforce.py`, `services/transcription.py` (AssemblyAI), `services/summarizer.py` (Gemini)
-- **Endpoints**: `/health`, `/contact-search`, `/process`, `/process-manual`, `/log-nno`
+- **Services**: `services/salesforce.py`, `services/ledger.py`. On this v3 line transcription and the summary run in the CallBridge-Worker (`worker/`: AssemblyAI, then an Orca chat through a job, see `docs/worker-contract.md`); the local backend does no AI.
+- **Endpoints**: `/health`, `/contact-search`, `/status`, `/log-nno` (`/process` and `/process-manual` left with the local AI pipeline in app 3.0.1)
 - **Dashboard**: `dashboard/index.html` for manual uploads
 
 ### Salesforce Integration
@@ -103,7 +103,7 @@ Key files:
 
 **Autologger (CallBridge v3)**
 
-CallBridge is Kiran's macOS menu-bar app that records sales conversations and logs them to the Welisa Salesforce production org. Today it only handles phone calls: it intercepts `tel:` links, records through Audio Hijack, transcribes with AssemblyAI, summarises with Gemini and writes a call Task, transcript and action items to Salesforce. Autologger turns it into one logger for every conversation: phone calls and online meetings (Google Meet in the browser, Slack huddles) are recorded natively, transcribed through the Welisa transcribe app (app.welisa.dev/transcribe) and logged in the right place in Salesforce without manual steps.
+CallBridge is Kiran's macOS menu-bar app that records sales conversations and logs them to the Welisa Salesforce production org. Today it only handles phone calls: it intercepts `tel:` links, records through Audio Hijack, transcribes with AssemblyAI, has an Orca chat summarise it (CallBridge-Worker) and writes a call Task, transcript and action items to Salesforce. Autologger turns it into one logger for every conversation: phone calls and online meetings (Google Meet in the browser, Slack huddles) are recorded natively, transcribed through the Welisa transcribe app (app.welisa.dev/transcribe) and logged in the right place in Salesforce without manual steps.
 
 **Core Value:** Every sales conversation Kiran has, by phone or in a meeting, ends up correctly logged in Salesforce without him having to start, upload or file anything by hand.
 
@@ -125,7 +125,7 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 ## Languages
 
 - Swift (swift-tools-version 5.9) - The macOS menu-bar app: one SwiftPM target split over files under `CallBridge/CallBridge/` (`main.swift` keeps the imports, the version block and the entry point; Foundation-only logic lives in `Core/`). Also the release signing script `sign-update.swift` and the test harness `tests/UpdateChannelTests.swift`.
-- Python 3.10+ - FastAPI backend: `main.py`, `config.py`, `services/salesforce.py`, `services/summarizer.py`, `services/transcription.py`. PEP 604 unions (`str | None`) and builtin generics (`dict[str, dict]`, `list[dict]`) in `main.py` and `services/*.py` set the 3.10 floor. README states "Python 3.10+" (`README.md`).
+- Python 3.10+ - FastAPI backend: `main.py`, `config.py`, `services/salesforce.py`, `services/ledger.py`. PEP 604 unions (`str | None`) and builtin generics (`dict[str, dict]`, `list[dict]`) in `main.py` and `services/*.py` set the 3.10 floor. README states "Python 3.10+" (`README.md`).
 - Bash - Build/release and test scripts: `build-release.sh`, `scripts/test-backend-bundle.sh`, `scripts/test-update-channel.sh`. The app also writes and runs a bash relaunch trampoline at update time (`replaceAndRelaunch` in `CallBridge/CallBridge/main.swift`).
 - HTML/vanilla JavaScript - Manual-upload dashboard, no framework or CDN: `dashboard/index.html` (calls `fetch('/health')` and `fetch('/process-manual')`).
 - JavaScript (Node, no dependencies) - Offline NNO detection prototype, not shipped: `docs/beta/nno-prototype.js`.
@@ -166,7 +166,7 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 ## Key Dependencies
 
 - `simple-salesforce==1.12.6` - All Salesforce reads/writes (SOQL, SOSL, sObject create/update) in `services/salesforce.py`; credential check in `main.py` `/validate-credentials`.
-- `requests==2.32.3` - Raw REST calls to AssemblyAI (`services/transcription.py`) and Google Gemini (`services/summarizer.py`). No vendor SDKs.
+- `requests==2.32.3` - Raw REST calls. No vendor SDKs. (AssemblyAI and the summary moved to the CallBridge-Worker.)
 - `python-multipart==0.0.9` - Required by FastAPI for `UploadFile`/`Form` parsing on `/process`, `/process-manual`, `/log-nno`.
 - `fastapi==0.115.0`, `uvicorn==0.30.6` - Backend server.
 - `python-dotenv==1.0.1` - Listed in `requirements.txt` and as a PyInstaller hidden import, but no code calls `load_dotenv`. `config.py` reads `os.getenv` only; values arrive through the process environment set by `BackendSupervisor`. Treat it as an unused dependency.
@@ -175,9 +175,8 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 ## Configuration
 
 - Secrets live in the macOS Keychain (service `com.welisa.CallBridge`, one generic-password item per key) and are entered in the SwiftUI Settings window (`save()` in `CallBridge/CallBridge/main.swift`). On every spawn, `BackendSupervisor.spawnLocked()` reads them from the Keychain and injects them as environment variables of the backend process. `reloadCredentials()` restarts the backend after Settings saves.
-- Keys (names only): `ASSEMBLYAI_API_KEY`, `GEMINI_API_KEY`, `SF_USERNAME`, `SF_PASSWORD`, `SF_SECURITY_TOKEN`, `SF_DOMAIN`.
+- Keys (names only): `SF_USERNAME`, `SF_PASSWORD`, `SF_SECURITY_TOKEN`, `SF_DOMAIN`, plus the Access service token of the app for the Worker. The old AssemblyAI and Gemini keys are removed from the Keychain on start (`App/Settings.swift`).
 - Backend reads them in `config.py` via `os.getenv`. `SF_DOMAIN` defaults to `"welisa"` in `config.py` and the Settings view; the launch-time credential gate defaults to `"login"`.
-- Hard-coded config in `config.py`: `GEMINI_MODEL = "gemini-3-flash-preview"`.
 - Hard-coded config in `CallBridge/CallBridge/main.swift`: `appVersion`, `appBuildChannel` (`"stable"` or `"beta"`, rewritten by `build-release.sh`), `updatePublicKey` (Ed25519 public key, base64), `serverURL = "http://localhost:8765"`, `audioHijackSessionName = "Voice Chat"`, `recordingsDir = ~/Auto Logger Recordings`, `phoneAppBundleID = "com.apple.mobilephone"`.
 - User preference: update channel in `UserDefaults` key `updateChannel` (`UpdateChannel.current`); default follows `appBuildChannel`.
 - `.env.example` present (template listing the six credential keys plus `SIGNING_PRIVATE_KEY`). `.env` is gitignored and used only by `sign-update.swift` for `SIGNING_PRIVATE_KEY` at release time; the CI release job writes it from a secret and deletes it afterwards.
@@ -208,12 +207,12 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 ## Naming Patterns
 
 - The Swift app is one SwiftPM target (`CallBridge/Package.swift`) split over files under `CallBridge/CallBridge/`: `Core/` for Foundation-only logic tested by `scripts/test-core.sh`, plus `Infra/`, `Models/`, `App/` and `Capture/`. `main.swift` keeps only the imports, the version block and the entry point. New pure logic goes into `Core/` with a `tests/<Name>Tests.swift` file.
-- Python modules: lowercase snake_case nouns: `main.py`, `config.py`, `services/salesforce.py`, `services/transcription.py`, `services/summarizer.py`.
+- Python modules: lowercase snake_case nouns: `main.py`, `config.py`, `services/salesforce.py`, `services/ledger.py`.
 - Shell scripts: kebab-case with a verb prefix: `build-release.sh`, `scripts/test-update-channel.sh`, `scripts/test-backend-bundle.sh`.
 - Swift test files: PascalCase + `Tests` suffix: `tests/UpdateChannelTests.swift`.
-- Python: snake_case verbs (`find_contact_by_phone`, `create_call_log`, `transcribe_audio`, `generate_summary`). Module-private helpers get a leading underscore (`_get_sf`, `_soql_str`, `_sanitize_phone`, `_normalize_record`, `_post_gemini`, `_extract_text`, `_notify_error` in `main.py`).
+- Python: snake_case verbs (`find_contact_by_phone`, `create_call_log`). Module-private helpers get a leading underscore (`_get_sf`, `_soql_str`, `_sanitize_phone`, `_normalize_record`, `_notify_error` in `main.py`).
 - Swift: lowerCamelCase verbs (`checkForUpdate`, `downloadAndApply`, `verifySignature`, `lookupContact`, `sendToBackend`, `contactSearchURL`). Pure logic is written as free functions so it can be tested without Cocoa: `decideUpdate(installed:buildChannel:selected:stableManifest:betaManifest:)` in `Core/UpdateChannel.swift` and `xmlEscape(_:)` in `main.swift`.
-- Python: snake_case locals. Module-level constants UPPER_SNAKE (`ASSEMBLY_URL`, `MAX_RETRIES`, `GEMINI_TIMEOUT`, `FOLLOWUP_SUBJECTS`, `ALLOWED_RECORD_TYPES`). Private module constants and mutable singletons get a leading underscore (`_SF_IDLE_RELOGIN_SECONDS`, `_SF_ID_RE`, `_sf`, `_sf_lock`, `_jobs_lock`, `_processing_jobs`, `_completed_jobs`, `_ALLOWED_ORIGINS`).
+- Python: snake_case locals. Module-level constants UPPER_SNAKE (`FOLLOWUP_SUBJECTS`, `ALLOWED_RECORD_TYPES`). Private module constants and mutable singletons get a leading underscore (`_SF_IDLE_RELOGIN_SECONDS`, `_SF_ID_RE`, `_sf`, `_sf_lock`, `_jobs_lock`, `_processing_jobs`, `_completed_jobs`, `_ALLOWED_ORIGINS`).
 - Swift: lowerCamelCase (`statusItem`, `recordingsDir`, `currentCallID`, `pendingRestart`). Top-level constants use `let` with lowerCamelCase (`appVersion`, `appBuildChannel`, `updatePublicKey`, `debugLogPath`).
 - `let appVersion = "..."` and `let appBuildChannel = "..."` at the top of `main.swift` must keep that exact shape on one line at column 0: `build-release.sh` rewrites them with `sed`, `scripts/test-core.sh` copies them into its stub file with `grep -E '^let (appVersion|appBuildChannel) = '`, and `scripts/check-source-markers.sh` guards both (one line each, simulated sed changes exactly 2 lines).
 - Swift structs/classes/enums: PascalCase (`ContactInfo`, `ProcessingJob`, `UpdateChecker`, `KeychainHelper`, `BackendSupervisor`, `SaveDialogViewModel`). Enum cases lowerCamelCase (`.idle`, `.recording(...)`, `.returnToStable(String)`).
@@ -238,8 +237,8 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 - Pipeline errors are caught once at the top of `process_pipeline()` in `main.py`: `except Exception as e: logger.error(..., exc_info=True); _fail_job(job_id); _notify_error(str(e))`, with temp-file cleanup in `finally`.
 - Non-fatal steps get their own inner `try/except` that logs and continues (summary failure falls back to a Dutch placeholder summary; action-item extraction and per-action Task creation log a warning). Rule from the code: a paid-for transcript must never be thrown away because a later step failed.
 - Validation errors from services raise `ValueError`; endpoints convert them to `HTTPException(status_code=400, detail=str(e))` (`/log-nno`). Input checks happen at the endpoint before work starts (`/process` checks `ALLOWED_RECORD_TYPES` and `is_valid_sf_id`).
-- External HTTP: always pass an explicit `timeout=` tuple (`UPLOAD_TIMEOUT`, `REQUEST_TIMEOUT`, `GEMINI_TIMEOUT`), then `response.raise_for_status()`. Gemini retries via `_post_gemini()` in `services/summarizer.py`: exponential backoff `2 ** attempt * 5`, retries on 5xx/429/connection/timeout, honours `Retry-After` capped at `MAX_RETRY_AFTER`, and stops immediately on a daily-quota 429.
-- Unusable API responses raise `RuntimeError` with a Dutch message that ends up in the user notification (`"Gemini gaf een leeg antwoord (finishReason: ...)"`).
+- External HTTP: always pass an explicit `timeout=` tuple, then `response.raise_for_status()`.
+- Unusable API responses raise `RuntimeError` with a Dutch message that ends up in the user notification.
 - Anything interpolated into SOQL/SOSL is validated or escaped first (`_soql_str`, `is_valid_sf_id`, `ALLOWED_RECORD_TYPES`). Anything interpolated into AppleScript goes through `_osa_str()` and `subprocess.run([...])` without a shell.
 - Swallowing is reserved for best-effort side effects: `_notify()` and `os.remove` cleanup (`except OSError: pass`).
 - `guard let ... else { debugLog(...); return }` for early exit; network callbacks combine `data`, `error == nil` and `try? JSONDecoder().decode` in one guard and fall back to `nil`/`[]` via the completion handler (`lookupContact`, `searchContacts`).
@@ -261,8 +260,8 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 - Explain *why*, especially the bug or failure a line prevents. This is the dominant style:
 - Security rationale is written next to the guard (`_ALLOWED_ORIGINS` and `TrustedHostMiddleware` in `main.py`).
 - Numbered step comments inside long pipelines (`# 1. Find contact ...` through `# 9. Clean up temp file` in `process_pipeline`).
-- Write comments in English. UI strings, notifications, Gemini prompts and user-facing error messages are Dutch.
-- Python: triple-quoted docstrings on public functions and non-obvious helpers, describing purpose, return shape and edge rules (`transcribe_audio`, `_normalize_due_date`, `_post_gemini`). No parameter-by-parameter sections.
+- Write comments in English. UI strings, notifications, the summary prompts (`worker/src/prompts.js`) and user-facing error messages are Dutch.
+- Python: triple-quoted docstrings on public functions and non-obvious helpers, describing purpose, return shape and edge rules (`find_contact_by_phone`, `create_call_log`). No parameter-by-parameter sections.
 - Swift: `///` doc comments on types and properties whose purpose is not obvious (`UpdateChannel`, `AppVersion`, `UpdateDecision`, `AppDelegate.currentCallID`, `appBuildChannel`).
 - Organize Swift with `// MARK: - Section` headers (Version & Update Config, Debug Logging, Data Models, Status Models, Update Channel, Update Manifest, Update Checker, Keychain, Backend Supervisor, Call State Machine, Settings, App Delegate, SwiftUI View Model, SwiftUI Views, Manual Process View Model, Manual Process View, App Entry Point). Nested `// MARK: -` inside `AppDelegate` group methods (URL Handler, Audio Hijack Control, Polling, Server Communication, Save Dialog, Utilities).
 - `Core/*.swift` may import only Foundation (enforced by `scripts/check-source-markers.sh`). MARK headers stay for navigation, but nothing parses them.
@@ -311,9 +310,9 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 | App entry | `NSApplication.shared` + `AppDelegate` + `app.run()` | `main.swift` L2683-2689 |
 | FastAPI app | Routes, origin/host guards, job tracker, pipeline, notifications | `main.py` L1-477 |
 | Transcription | AssemblyAI upload + poll, diarized transcript | `services/transcription.py` |
-| Summarizer | Gemini summary + action-item extraction with retries | `services/summarizer.py` |
+| Summary | an Orca chat writes summary and action items through a job of the CallBridge-Worker | `worker/src/jobs.js`, `docs/orca-automation-samenvatten.md` |
 | Salesforce | Lazy SF session, lookup/search, Task/Note creation, NNO, follow-up completion | `services/salesforce.py` |
-| Config | Env var reads (`ASSEMBLYAI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `SF_*`) | `config.py` |
+| Config | Env var reads (`SF_*`) | `config.py` |
 
 ## Pattern Overview
 
@@ -344,7 +343,7 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 - Depends on: `services/*`.
 - Used by: `AppDelegate` (Swift) and `dashboard/index.html`.
 - Purpose: Transcribe, summarize, extract actions, write to Salesforce.
-- Location: `main.py` L339-447 (`process_pipeline`), `services/transcription.py`, `services/summarizer.py`, `services/salesforce.py`.
+- Location: `main.py` L339-447 (`process_pipeline`), `services/salesforce.py`; transcription and summary in `worker/src/` (CallBridge-Worker).
 - Depends on: `requests`, `simple_salesforce`, `config.py`.
 
 ## Data Flow
@@ -433,7 +432,7 @@ CallBridge is Kiran's macOS menu-bar app that records sales conversations and lo
 ### Transcription (AssemblyAI → app.welisa.dev transcribe API)
 
 - **Code to replace:** `services/transcription.py` (`transcribe_audio` L17, `_format_transcript` L110, `_format_time_ms` L140; constants L8-14).
-- **Contract:** `transcribe_audio(file_path: str) -> dict` with keys `utterances`, `full_text` (speaker-labelled text fed to Gemini), `audio_duration` (seconds, written to the Task), `language_code`. Consumers: `process_pipeline` reads `result["full_text"]` (`main.py` L372) and `result["audio_duration"]` (L394). Empty `full_text` fails the job (L374-378).
+- **Contract:** `transcribe_audio(file_path: str) -> dict` with keys `utterances`, `full_text` (speaker-labelled text fed to the summary), `audio_duration` (seconds, written to the Task), `language_code`. Consumers: `process_pipeline` reads `result["full_text"]` (`main.py` L372) and `result["audio_duration"]` (L394). Empty `full_text` fails the job (L374-378).
 - **Credential plumbing that names AssemblyAI:** `config.py` L4; `BackendSupervisor.spawnLocked` `credentialKeys` (`main.swift` L616-617); `runCredentialCheck` key list (L1204-1205); `showSettings` key list (L1439-1441); `SettingsViewModel` field/read/save (L877, L888, L960); `SettingsView` field (L978) and the "Opslaan" disable rule (L1019). A new key or token must be added at all of these, or the backend will not receive it and the credential gate will not pass.
 - **Pipeline order is fixed** in `process_pipeline` (`main.py` L339-447): resolve record → transcribe → summarize → extract actions → `create_call_log` → `complete_due_followup_tasks` → `create_transcript_note` → action tasks → `_complete_job`; `finally` removes the temp file. Job steps reported to the menu are `starting`, `transcribing`, `summarizing`, `extracting_actions`, `saving_to_salesforce`; new step names also need a label in `ProcessingJob.stepLabel` (`main.swift` L80-89).
 
