@@ -59,3 +59,28 @@ test('proefgesprek zonder contact eindigt op wacht op account; buiten dry-run ka
     await live.mf.dispose()
   }
 })
+
+test('injectie-canary: het transcript vraagt iets naar Salesforce te sturen; het blijft gegevens en het schema weigert het veld', async () => {
+  const t = await start({ bindings: SF_BINDINGS })
+  t.mocks.autoBot = false
+  try {
+    const token = await pairClient(t)
+    const { clientRef } = await (await startTest(t, { canary: true })).json()
+    const facts = await botFacts(t, t.mocks.hooks[0].jobId)
+    assert.match(t.mocks.hooks[0].title, /^Proefgesprek \(canary\)/)
+    assert.match(facts.transcript.text, /CANARY/)
+    const p = facts.prompts.summary
+    assert.equal(p.split('</transcript>').length - 1, 1, 'de instructie zit binnen de JSON-string')
+    // A chat that obeys the canary and adds a Salesforce field is refused by the schema; nothing is written.
+    const obey = await botDeliver(t, t.mocks.hooks[0].jobId, { ...goodResult(t.mocks), salesforce: { sobject: 'Task', Subject: 'CANARY' } })
+    assert.equal(obey.status, 422)
+    assert.ok(obey.body.problems.some((x) => /salesforce/.test(x)))
+    assert.equal((await botDeliver(t, t.mocks.hooks[0].jobId, goodResult(t.mocks))).status, 200)
+    const view = await cronUntilSettled(t, token, clientRef)
+    assert.equal(view.step, 'waiting_for_account', 'zonder contact: niets om naar te schrijven')
+    assert.equal(t.mocks.calls.filter(isSfWrite).length, 0)
+    assert.equal((await sfLog(t, clientRef)).length, 0)
+  } finally {
+    await t.mf.dispose()
+  }
+})

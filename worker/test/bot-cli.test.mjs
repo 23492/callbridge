@@ -12,7 +12,11 @@ import { SUMMARY_PROMPT } from '../src/prompts.js'
 test('bot-CLI: list, fetch, geweigerd, deliver en een tweede deliver', async () => {
   const t = await start({ bindings: SF_BINDINGS })
   t.mocks.autoBot = false
-  const dir = await mkdtemp(join(tmpdir(), 'cb-bot-'))
+  // The CLI works from the bot's folder and only inside its jobs/ (see the next test).
+  const root = await mkdtemp(join(tmpdir(), 'cb-bot-'))
+  const dir = join(root, 'jobs', 'callbridge-test')
+  const cwd = process.cwd()
+  process.chdir(root)
   try {
     const token = await pairClient(t)
     await upload(t, token, FIELDS)
@@ -45,7 +49,41 @@ test('bot-CLI: list, fetch, geweigerd, deliver en een tweede deliver', async () 
     await assert.rejects(run(['list'], { env: { ...env, CALLBRIDGE_BOT_TOKEN: 'fout-token-0123456789abcdefghijklmnop' }, log }), /Geen geldige bot-token/)
     assert.equal((await cronUntilSettled(t, token, REF)).step, 'dry_run')
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    process.chdir(cwd)
+    await rm(root, { recursive: true, force: true })
     await t.mf.dispose()
   }
 })
+
+test('bot-CLI: fetch en deliver alleen binnen jobs/, zodat de allowlist geen bestand van elders kan versturen', async () => {
+  const t = await start({ bindings: SF_BINDINGS })
+  t.mocks.autoBot = false
+  const home = await mkdtemp(join(tmpdir(), 'cb-bothome-'))
+  const cwd = process.cwd()
+  try {
+    const token = await pairClient(t)
+    await upload(t, token, FIELDS)
+    await cronUntil(t, token, REF, ['summarizing/waiting_for_summary'])
+    const env = { CALLBRIDGE_URL: (await t.mf.ready).toString(), CALLBRIDGE_BOT_TOKEN: BOT_TOKEN }
+    const log = () => {}
+    const id = t.mocks.hooks[0].jobId
+    process.chdir(home)
+    await writeFile(join(home, 'geheim.json'), JSON.stringify(goodResult(t.mocks)))
+    await assert.rejects(run(['deliver', id, join(home, 'geheim.json')], { env, log }), /jobs\//)
+    await assert.rejects(run(['deliver', id, 'jobs/../geheim.json'], { env, log }), /jobs\//)
+    await assert.rejects(run(['fetch', id, '--dir', '/tmp/ergens'], { env, log }), /jobs\//)
+    assert.equal((await botJobsCount(t)), 1, 'er is niets geleverd')
+    assert.equal(await run(['fetch', id, '--dir', `jobs/callbridge-${id}`], { env, log }), 0)
+    await writeFile(join(home, `jobs/callbridge-${id}/result.json`), JSON.stringify(goodResult(t.mocks)))
+    assert.equal(await run(['deliver', id, `jobs/callbridge-${id}/result.json`], { env, log }), 0)
+  } finally {
+    process.chdir(cwd)
+    await rm(home, { recursive: true, force: true })
+    await t.mf.dispose()
+  }
+})
+
+async function botJobsCount(t) {
+  const r = await t.fetch('/api/bot/jobs?status=klaar', { headers: { authorization: `Bearer ${BOT_TOKEN}` } })
+  return (await r.json()).jobs.length === 0 ? 1 : 0
+}
