@@ -5,6 +5,8 @@
 // consultancy-tool (src/lib/access.js):
 //
 //   requireUser(request, env)    the status page and /api/*: a person with e-mail ALLOWED_EMAIL; a bearer header is refused
+//   requireBot(request, env)     the bot-API /api/bot/* (the Orca bot that writes the summary): the Access service token
+//                                BOT_ACCESS_CLIENT_ID PLUS the bearer BOT_API_TOKEN, as the consultancy-tool's bot-API
 //   requireApp(request, env)     the callbridge/v1 routes: Access for Kiran (cloudflared browser login, as the app does now)
 //                                or the optional Access service token CALLBRIDGE_ACCESS_CLIENT_ID, PLUS the paired client
 //                                token (Authorization: Bearer cbt_...), checked by its sha256 in D1 in constant time.
@@ -55,6 +57,31 @@ export async function verifyAccess(request, env) {
 }
 
 const devSkip = (env) => env.DEV_SKIP_ACCESS === 'true'
+
+async function sha256Bytes(text) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
+}
+
+/** Compares the sha256 of both values in constant time. */
+async function sameSecret(a, b) {
+  const [x, y] = await Promise.all([sha256Bytes(a), sha256Bytes(b)])
+  let diff = 0
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i]
+  return diff === 0
+}
+
+/** The bot-API (consultancy-tool requireBot): bearer BOT_API_TOKEN and the bot's own Access service token. */
+export async function requireBot(request, env) {
+  const expected = String(env.BOT_API_TOKEN ?? '')
+  if (expected.length < 32) throw new HttpError(503, 'De bot-API is niet ingesteld (BOT_API_TOKEN).', 'bot_not_configured')
+  const m = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')
+  if (!m || !(await sameSecret(m[1], expected))) throw new HttpError(401, 'Geen geldige bot-token.', 'unauthorized')
+  if (devSkip(env)) return { common_name: 'dev' }
+  const claims = await verifyAccess(request, env)
+  const id = String(env.BOT_ACCESS_CLIENT_ID ?? '').trim()
+  if (!id || claims.common_name !== id) throw new HttpError(403, 'Dit Access-token hoort niet bij de bot.', 'forbidden')
+  return claims
+}
 const allowed = (env) => String(env.ALLOWED_EMAIL ?? '').trim().toLowerCase()
 
 export async function requireUser(request, env) {

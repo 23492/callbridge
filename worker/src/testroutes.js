@@ -1,5 +1,5 @@
 // The test routes under callbridge/v1/test/ (contract "Testroutes", as the cockpit's testroutes.js). Same auth as the real
-// routes. They never call AssemblyAI, Gemini or Salesforce and never store audio: the audio streams through a SHA-256 and
+// routes. They never call AssemblyAI, the Orca bot or Salesforce and never store audio: the audio streams through a SHA-256 and
 // is dropped; only metadata lives in D1 table test_calls. A record advances by time since its upload, computed on read.
 // Records older than 24 hours are ignored and swept.
 

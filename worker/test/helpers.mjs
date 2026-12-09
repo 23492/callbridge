@@ -1,5 +1,5 @@
 // Test harness: the real Worker (src/index.js) in workerd through Miniflare, with real local D1 and R2 and every outbound
-// fetch (AssemblyAI, Gemini, Salesforce, the flag webhook) answered by `mocks` below. Nothing leaves this machine: an
+// fetch (AssemblyAI, Salesforce, the flag webhook, the Orca job webhook) answered by `mocks` below. Nothing leaves this machine: an
 // unexpected host fails the test (outbound() throws), so a test can prove what was and was not contacted.
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -29,7 +29,6 @@ export function createMocks() {
       { description: 'Voorstel sturen', due_date: '2026-12-15', is_follow_up_call: false },
       { description: 'Follow-up call', due_date: '2027-01-08', is_follow_up_call: true },
     ],
-    gemini503: 0,
     hooks: [], // every POST to the Orca job webhook (parsed JSON body)
     hookStatus: 200, // what the webhook answers
     autoBot: true, // cronUntilSettled plays the Orca bot: fetch every open job and deliver summary + actions
@@ -77,15 +76,6 @@ function outbound(mocks) {
         if (mocks.aaiStatus === 'error') return jsonRes(200, { id: 'aai_job_1', status: 'error', error: 'audio unreadable' })
         return jsonRes(200, { id: 'aai_job_1', ...mocks.transcript })
       }
-    }
-    if (url.host === 'generativelanguage.googleapis.com') {
-      if (mocks.gemini503 > 0) {
-        mocks.gemini503--
-        return jsonRes(503, { error: 'overloaded' })
-      }
-      const isActions = body.includes('"responseMimeType":"application/json"')
-      const text = isActions ? JSON.stringify(mocks.actions) : mocks.summary
-      return jsonRes(200, { candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text }] }, finishReason: 'STOP' }] })
     }
     if (url.host === 'welisa.my.salesforce.com') {
       const p = url.pathname
@@ -151,10 +141,8 @@ export async function start({ bindings = {}, mocks = createMocks(), assets = nul
       CALLBRIDGE_SWITCH: 'live',
       SF_DRY_RUN: 'true',
       SF_READS: 'off',
-      GEMINI_MODEL: 'gemini-3-flash-preview',
       ALLOWED_EMAIL: 'kiran@example.test',
       ASSEMBLYAI_API_KEY: 'test-aai-key',
-      GEMINI_API_KEY: 'test-gemini-key',
       ORCA_JOB_WEBHOOK_URL: 'https://orca.example.test/hook',
       BOT_API_TOKEN: BOT_TOKEN,
       ...bindings,

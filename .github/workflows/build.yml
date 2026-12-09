@@ -34,7 +34,7 @@ jobs:
         run: swift build -c release
 
   # The CallBridge-Worker (worker/): script tests and the Worker in workerd via Miniflare, with
-  # AssemblyAI, Gemini and Salesforce faked. Nothing reaches Cloudflare or Salesforce.
+  # AssemblyAI, the Orca job webhook and Salesforce faked. Nothing reaches Cloudflare or Salesforce.
   worker:
     runs-on: ubuntu-latest
     defaults:

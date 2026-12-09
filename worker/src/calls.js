@@ -72,6 +72,8 @@ const write = (row) => parseJson(row?.write, {}) ?? {}
 /** status and step as CallBridge reads them. */
 export function statusOf(row) {
   const s = row.status
+  // summarizing with a job: the call waits for the Orca bot (jobs.js). The app keeps reading status summarizing.
+  if (s === 'summarizing' && row.summary_job_id) return { status: s, step: 'waiting_for_summary' }
   if (s === 'uploading' || s === 'transcribing' || s === 'summarizing' || s === 'writing') return { status: s, step: s }
   if (s === 'failed') return { status: 'failed', step: row.failed_step || 'unknown' }
   if (s === 'done') {
@@ -278,7 +280,8 @@ export async function retryCall(env, ctx, ref) {
   if (!row) return fail(404, 'not_found', LINES.notFound)
   if (row.status !== 'failed') return row.status === 'duplicate' ? ok(200, callView(row)) : fail(409, 'conflict', LINES.notFailed)
   const step = row.failed_step && row.failed_step !== 'unknown' ? row.failed_step : 'uploading'
-  const res = await env.DB.prepare("UPDATE calls SET status = ?, failed_step = NULL, error = NULL, attempts = 0, updated_at = ? WHERE client_ref = ? AND status = 'failed'").bind(step, nowIso(), ref).run()
+  // A retry at summarizing lets go of the failed job, so the next step makes and notifies a new one.
+  const res = await env.DB.prepare("UPDATE calls SET status = ?, failed_step = NULL, error = NULL, attempts = 0, summary_job_id = CASE WHEN ? = 'summarizing' THEN NULL ELSE summary_job_id END, updated_at = ? WHERE client_ref = ? AND status = 'failed'").bind(step, step, nowIso(), ref).run()
   if (!res.meta?.changes) return fail(409, 'conflict', LINES.notFailed)
   ctx.waitUntil(advance(env, ref))
   return ok(200, callView(await getCall(env, ref)))

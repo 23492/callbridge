@@ -55,13 +55,19 @@ if python3 -I "$HERE/test_sf_login.py"; then ok "sf-login: all login cases"; els
 # ---------- put-secrets.sh ----------
 run_put() { WRANGLER="$W/bin/wrangler" "$HERE/put-secrets.sh" "$@" 2>&1; }
 rm -f "$W/log/secret-"* ; : > "$W/log/wrangler"
-out=$(printf 'aai-key-0123456789\ngem-key-0123456789\nhttps://hook.example.test/abc/0123456789\n' | CLOUDFLARE_API_TOKEN=should-be-ignored run_put) || { bad "put-secrets exit"; echo "$out"; }
-check "put-secrets: asks only for the missing ones, in order" '[[ "$out" == *"Plak ASSEMBLYAI_API_KEY"*"Plak GEMINI_API_KEY"*"Plak FLAG_WEBHOOK_URL"* ]]'
-check "put-secrets: each value lands in its own secret" '[[ "$(cat "$W/log/secret-ASSEMBLYAI_API_KEY")" == "aai-key-0123456789" && "$(cat "$W/log/secret-GEMINI_API_KEY")" == "gem-key-0123456789" && "$(cat "$W/log/secret-FLAG_WEBHOOK_URL")" == "https://hook.example.test/abc/0123456789" ]]'
+BOT='bot-token-0123456789-abcdefghijklmnopqrstuvwxyz'
+out=$(printf 'aai-key-0123456789\nhttps://orca.example.test/hook/0123456789\n%s\nhttps://hook.example.test/abc/0123456789\n' "$BOT" | CLOUDFLARE_API_TOKEN=should-be-ignored run_put) || { bad "put-secrets exit"; echo "$out"; }
+check "put-secrets: asks only for the missing ones, in order" '[[ "$out" == *"Plak ASSEMBLYAI_API_KEY"*"Plak ORCA_JOB_WEBHOOK_URL"*"Plak BOT_API_TOKEN"*"Plak FLAG_WEBHOOK_URL"* ]]'
+check "put-secrets: each value lands in its own secret" '[[ "$(cat "$W/log/secret-ASSEMBLYAI_API_KEY")" == "aai-key-0123456789" && "$(cat "$W/log/secret-ORCA_JOB_WEBHOOK_URL")" == "https://orca.example.test/hook/0123456789" && "$(cat "$W/log/secret-BOT_API_TOKEN")" == "$BOT" && "$(cat "$W/log/secret-FLAG_WEBHOOK_URL")" == "https://hook.example.test/abc/0123456789" ]]'
 check "put-secrets: no value in the output or the wrangler arguments" '[[ "$out" != *"0123456789"* ]] && ! grep -q 0123456789 "$W/log/wrangler"'
-out=$(printf '\n' | run_put GEMINI_API_KEY) && bad "put-secrets: empty must fail" || ok "put-secrets: refuses an empty value"
-check "put-secrets: an empty value leaves the good secret alone" '[[ "$(cat "$W/log/secret-GEMINI_API_KEY")" == "gem-key-0123456789" ]]'
+check "put-secrets: no Gemini key any more" '[[ "$out" != *GEMINI* ]] && [[ ! -e "$W/log/secret-GEMINI_API_KEY" ]]'
+out=$(printf 'x\n' | run_put GEMINI_API_KEY) && bad "put-secrets: GEMINI_API_KEY must be refused" || ok "put-secrets: refuses GEMINI_API_KEY (Gemini is gone)"
+out=$(printf '\n' | run_put ASSEMBLYAI_API_KEY) && bad "put-secrets: empty must fail" || ok "put-secrets: refuses an empty value"
+check "put-secrets: an empty value leaves the good secret alone" '[[ "$(cat "$W/log/secret-ASSEMBLYAI_API_KEY")" == "aai-key-0123456789" ]]'
 out=$(printf 'http://not-https\n' | run_put FLAG_WEBHOOK_URL) && bad "put-secrets: non-https webhook must fail" || ok "put-secrets: refuses a webhook without https"
+out=$(printf 'http://not-https\n' | run_put ORCA_JOB_WEBHOOK_URL) && bad "put-secrets: non-https job webhook must fail" || ok "put-secrets: refuses a job webhook without https"
+out=$(printf 'te-kort\n' | run_put BOT_API_TOKEN) && bad "put-secrets: short bot token must fail" || ok "put-secrets: refuses a bot token under 32 characters"
+check "put-secrets: a refused bot token leaves the good one alone" '[[ "$(cat "$W/log/secret-BOT_API_TOKEN")" == "$BOT" ]]'
 out=$(printf 'x\n' | run_put SF_REFRESH_TOKEN) && bad "put-secrets: SF_REFRESH_TOKEN must be refused" || ok "put-secrets: refuses SF_REFRESH_TOKEN (login script only)"
 out=$(run_put </dev/null) || true
 check "put-secrets: nothing to do when all secrets exist" '[[ "$out" == *"Alle secrets staan al."* ]]'
@@ -85,7 +91,7 @@ check "deploy: migrations against the remote D1" 'grep -q "^d1 migrations apply 
 check "deploy: database_id written" 'grep -q "database_id = \"11111111-2222-4333-8444-555555555555\"" "$W/wrangler.toml"'
 check "deploy: AUD written" 'grep -q "ACCESS_AUD = \"$AUD\"" "$W/wrangler.toml"'
 check "deploy: deployed with the switch off, dry-run on, reads on" 'grep -q "^CALLBRIDGE_SWITCH = \"off\"" "$W/wrangler.toml" && grep -q "^SF_DRY_RUN = \"true\"" "$W/wrangler.toml" && grep -q "^SF_READS = \"on\"" "$W/wrangler.toml"'
-check "deploy: lists the missing secrets by name" '[[ "$out" == *"Ontbreekt nog: ASSEMBLYAI_API_KEY GEMINI_API_KEY FLAG_WEBHOOK_URL"* ]]'
+check "deploy: lists the missing secrets by name" '[[ "$out" == *"Ontbreekt nog: ASSEMBLYAI_API_KEY ORCA_JOB_WEBHOOK_URL BOT_API_TOKEN FLAG_WEBHOOK_URL"* ]]'
 check "deploy: never puts a secret" '! grep -q "^secret put" <(grep -v SF_REFRESH_TOKEN "$W/log/wrangler")'
 
 : > "$W/log/wrangler"

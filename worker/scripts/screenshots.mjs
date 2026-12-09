@@ -1,5 +1,5 @@
 // Screenshots of the status page as evidence (phase 1). The real Worker runs in workerd through the test harness: real
-// D1, R2 and pipeline; AssemblyAI, Gemini and Salesforce are the test mocks, Salesforce in dry-run. Three calls go
+// D1, R2 and pipeline; AssemblyAI, the Orca bot and Salesforce are the test mocks, Salesforce in dry-run. Three calls go
 // through the pipeline (done in dry-run, waiting for an account, failed at AssemblyAI), then Chromium photographs the page.
 //   node scripts/screenshots.mjs <output dir>
 import { readFileSync } from 'node:fs'

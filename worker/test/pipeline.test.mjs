@@ -1,8 +1,7 @@
-// Integration: an upload by the contract, through AssemblyAI and Gemini (mocked) to the dry-run Salesforce log.
+// Integration: an upload by the contract, through AssemblyAI and the Orca bot (both mocked) to the dry-run Salesforce log.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cronUntilSettled, FIELDS, getCallJson, pairClient, REF, SF_BINDINGS, sfLog, start, upload } from './helpers.mjs'
-import { SUMMARY_PROMPT, ACTION_EXTRACT_PROMPT } from '../src/prompts.js'
+import { botDeliver, cronUntil, cronUntilSettled, FIELDS, goodResult, getCallJson, pairClient, REF, SF_BINDINGS, sfLog, start, upload } from './helpers.mjs'
 
 // A write is any non-GET to the data API; the POST to the OAuth token endpoint is a login, not a write.
 const isSfWrite = (c) => c.host === 'welisa.my.salesforce.com' && c.method !== 'GET' && !c.url.includes('/services/oauth2/token')
@@ -38,14 +37,8 @@ test('upload -> transcript -> summary -> dry-run Salesforce log, nothing written
       language_detection_options: { expected_languages: ['nl', 'en'] },
     })
 
-    // Gemini got the Python prompts.
-    const gem = t.mocks.calls.filter((c) => c.host === 'generativelanguage.googleapis.com').map((c) => JSON.parse(c.body))
-    assert.equal(gem.length, 2)
-    assert.ok(gem[0].contents[0].parts[0].text.startsWith(SUMMARY_PROMPT + '\n\nDe datum van vandaag is: '))
-    assert.ok(gem[0].contents[0].parts[0].text.includes('<transcript>\n[0:00 - 0:04] Speaker A: Goedemiddag, met Kiran van Welisa.\n\n[0:04 - 0:09] Speaker B:'))
-    assert.deepEqual(gem[0].generationConfig, { thinkingConfig: { thinkingLevel: 'high' } })
-    assert.ok(gem[1].contents[0].parts[0].text.startsWith(ACTION_EXTRACT_PROMPT))
-    assert.deepEqual(gem[1].generationConfig, { responseMimeType: 'application/json' })
+    // The summary came from the Orca bot (one job, one webhook notice); the prompts are checked in summary-job.test.mjs.
+    assert.equal(t.mocks.hooks.length, 1)
 
     // Exactly what would have been written, in order.
     const log = await sfLog(t, REF)
@@ -114,7 +107,7 @@ test('idempotent: the same client_ref twice is processed once; same audio under 
     const worker = await t.mf.getWorker()
     for (let i = 0; i < 3; i++) await worker.scheduled({ cron: '* * * * *', scheduledTime: new Date() })
     assert.equal(t.mocks.calls.filter((c) => c.url.endsWith('/v2/upload')).length, 1, 'AssemblyAI got the audio once')
-    assert.equal(t.mocks.calls.filter((c) => c.host === 'generativelanguage.googleapis.com').length, 2, 'Gemini summary + actions once')
+    assert.equal(t.mocks.hooks.length, 1, 'one summary job, notified once')
     assert.equal((await sfLog(t, REF)).filter((l) => l.op === 'create' && l.sobject === 'Task').length, 2, 'one call Task, one action Task')
     const objects = await (await t.mf.getR2Bucket('AUDIO')).list({ prefix: 'audio/' })
     assert.equal(objects.objects.length, 1, 'one stored recording')
@@ -177,14 +170,19 @@ test('an AssemblyAI job error fails at transcribing; the status page retry submi
   }
 })
 
-test('a transient Gemini 503 is retried on the next tick without failing the call', async () => {
+test('a delivery the Worker refuses can be repaired by the bot, and the call goes on', async () => {
   const t = await start({ bindings: SF_BINDINGS })
-  t.mocks.gemini503 = 1
+  t.mocks.autoBot = false
   try {
     const token = await pairClient(t)
     await upload(t, token, FIELDS)
+    await cronUntil(t, token, REF, ['summarizing/waiting_for_summary'])
+    const id = t.mocks.hooks[0].jobId
+    assert.equal((await botDeliver(t, id, { summary: t.mocks.summary })).status, 422)
+    assert.equal((await botDeliver(t, id, goodResult(t.mocks))).status, 200)
     const view = await cronUntilSettled(t, token, REF)
     assert.equal(view.status, 'done')
+    assert.equal(view.step, 'dry_run')
   } finally {
     await t.mf.dispose()
   }

@@ -2,19 +2,20 @@
 //
 //   uploading     the audio from R2 to AssemblyAI, transcript job submitted          -> transcribing
 //   transcribing  poll AssemblyAI; an empty transcript fails the call                 -> summarizing
-//   summarizing   Gemini summary, then action items (their failure is non-fatal)      -> writing, or done (no account)
+//   summarizing   a job for the Orca bot (jobs.js): the bot delivers summary and action items through the bot-API,
+//                 which moves the call on; no delivery within SUMMARY_TIMEOUT_MINUTES fails it -> writing, or done (no account)
 //   writing       Salesforce, each step checkpointed in calls.write:                  -> done
 //                   1. call Task  2. ContentNote  3. ContentDocumentLink  4. overdue follow-ups  5. action Tasks
 //
 // advance(env, ref) runs as many steps as it can now. It is started right after an upload and a retry, and by the cron
 // every minute for whatever is still open. A lease (calls.lease_until) makes sure two invocations never work on the same
-// call at once, so AssemblyAI, Gemini and Salesforce are never asked twice for the same step.
+// call at once, so AssemblyAI, the bot and Salesforce are never asked twice for the same step.
 //
 // Errors: a transient one (network, 5xx, 429) leaves the step in place for the next tick, up to MAX_ATTEMPTS; anything
 // else fails the call at that step with a Dutch message, and POST retry resumes at exactly that step.
 
 import { poll, ServiceError, submit } from './assemblyai.js'
-import { extractActions, summarize } from './gemini.js'
+import { createSummaryJob, expireJob, getJob } from './jobs.js'
 import {
   actionTaskPayload,
   callTaskPayload,
@@ -52,12 +53,7 @@ async function takeLease(env, ref) {
 
 const releaseLease = (env, ref) => env.DB.prepare('UPDATE calls SET lease_until = NULL WHERE client_ref = ?').bind(ref).run()
 
-/** The follow-up date as process_pipeline picks it: the due date of the last follow-up call among the actions. */
-export function followUpDateOf(actions) {
-  let date = null
-  for (const a of actions ?? []) if (a?.is_follow_up_call && a.due_date) date = a.due_date
-  return date
-}
+export { followUpDateOf } from './jobs.js'
 
 // ---------- the steps ----------
 
@@ -90,25 +86,16 @@ async function stepTranscribe(env, row) {
 }
 
 async function stepSummarize(env, row) {
-  const transcript = parseJson(row.transcript, {})
-  const today = amsterdamDate()
-  let summary = row.summary
-  if (!summary) {
-    summary = await summarize(env, transcript.full_text, today)
-    await patch(env, row.client_ref, { summary, attempts: 0 })
+  // Waits for the Orca bot: a job is made and notified once; the delivery (bot-API, jobs.js deliverJob) moves the call
+  // on. A job that failed (time-out, three refusals) is replaced by a new one after "Opnieuw proberen".
+  const job = row.summary_job_id ? await getJob(env, row.summary_job_id) : null
+  if (!job || job.status === 'mislukt') {
+    await createSummaryJob(env, row)
+    return false
   }
-  let actions = []
-  try {
-    actions = await extractActions(env, summary, today)
-  } catch (e) {
-    // As main.py: a failed extraction is non-fatal; a transient one is worth the next tick.
-    if (e instanceof ServiceError && e.transient && row.attempts + 1 < MAX_ATTEMPTS) throw e
-    console.warn(`action extraction failed (non-fatal) for ${row.client_ref}`)
-  }
-  const contact = parseJson(row.contact)
-  const next = hasTarget(contact) ? 'writing' : 'done'
-  await patch(env, row.client_ref, { actions: JSON.stringify(actions), follow_up_date: followUpDateOf(actions), status: next, attempts: 0, error: null })
-  return next === 'writing'
+  if (job.status === 'klaar') return false // the delivery moved the call on in the same transaction
+  await expireJob(env, job)
+  return false
 }
 
 async function stepWrite(env, row) {

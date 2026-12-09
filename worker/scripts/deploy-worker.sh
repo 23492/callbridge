@@ -13,7 +13,7 @@
 # Before: the Cloudflare Access application for the host exists (a agent makes it with the Cloudflare MCP; it is not
 # in this script) and its AUD tag is in ACCESS_AUD, or already in wrangler.toml. Wrangler is logged in with OAuth
 # (`npx wrangler login`); CLOUDFLARE_API_TOKEN is ignored on purpose.
-# After: the secrets (ASSEMBLYAI_API_KEY, GEMINI_API_KEY, FLAG_WEBHOOK_URL via stdin; SF_REFRESH_TOKEN via
+# After: the secrets (ASSEMBLYAI_API_KEY, ORCA_JOB_WEBHOOK_URL, BOT_API_TOKEN, FLAG_WEBHOOK_URL via stdin; SF_REFRESH_TOKEN via
 # scripts/sf-login-worker.sh). The script lists which are missing; it never sets or prints one.
 #
 # Overrides for tests: WRANGLER (command), CURL (command), CONFIG (path of wrangler.toml).
@@ -29,7 +29,7 @@ HOST=callbridge.knoppsmart.com
 DB=callbridge
 BUCKET=callbridge-audio
 ZERO_ID=00000000-0000-0000-0000-000000000000
-SECRETS=(ASSEMBLYAI_API_KEY GEMINI_API_KEY FLAG_WEBHOOK_URL SF_REFRESH_TOKEN)
+SECRETS=(ASSEMBLYAI_API_KEY ORCA_JOB_WEBHOOK_URL BOT_API_TOKEN FLAG_WEBHOOK_URL SF_REFRESH_TOKEN)
 
 w() { $WRANGLER "$@" --config "$CONFIG"; }
 say() { printf '\n== %s\n' "$*"; }

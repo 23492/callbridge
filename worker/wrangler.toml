@@ -2,7 +2,7 @@
 # Contract: ../docs/worker-contract.md. Deploy: scripts/deploy-worker.sh (zie README.md voor de volgorde).
 #
 # Secrets staan NOOIT in dit bestand. Ze gaan via stdin naar `wrangler secret put <NAAM>`:
-#   ASSEMBLYAI_API_KEY, GEMINI_API_KEY, FLAG_WEBHOOK_URL
+#   ASSEMBLYAI_API_KEY, ORCA_JOB_WEBHOOK_URL, BOT_API_TOKEN, FLAG_WEBHOOK_URL (scripts/put-secrets.sh)
 #   SF_REFRESH_TOKEN (alleen via scripts/sf-login-worker.sh; het token komt nooit op het scherm)
 # Lokaal staan dev-waarden in .dev.vars (gitignored); zie .dev.vars.example.
 
@@ -33,7 +33,7 @@ migrations_dir = "migrations"
 binding = "AUDIO"
 bucket_name = "callbridge-audio"
 
-# Elke minuut: lopende gesprekken een stap verder (AssemblyAI pollen, samenvatten, Salesforce).
+# Elke minuut: lopende gesprekken een stap verder (AssemblyAI pollen, samenvatting-job en time-out, Salesforce).
 [triggers]
 crons = ["* * * * *"]
 
@@ -48,7 +48,12 @@ SF_READS = "on"
 SF_INSTANCE_URL = "https://welisa.my.salesforce.com"
 # Hoe lang een access token hergebruikt wordt; Salesforce geeft geen verlooptijd mee. Bij een 401 haalt de Worker eerder een nieuw.
 SF_TOKEN_TTL_SECONDS = "1800"
-GEMINI_MODEL = "gemini-3-flash-preview"
+# Samenvatten door een Orca-chat (sinds 2026-12-09, geen Gemini meer): de Worker zet een job klaar en meldt hem aan
+# ORCA_JOB_WEBHOOK_URL. Zonder levering binnen zoveel minuten is het gesprek mislukt, met Opnieuw proberen.
+SUMMARY_TIMEOUT_MINUTES = "30"
+# Modeladvies in de job en de webhook: langer dan 10 minuten Opus, anders Sonnet (zoals de consultancy-tool).
+SUMMARY_MODEL_SHORT = "claude-sonnet-5-5"
+SUMMARY_MODEL_LONG = "claude-opus-5-5"
 # Cloudflare Access (geen geheimen). ACCESS_AUD is een PLACEHOLDER tot de Access-applicatie bestaat; scripts/deploy-worker.sh
 # vult hem in vanuit de omgevingsvariabele ACCESS_AUD.
 ALLOWED_EMAIL = "kiran.knoppert@welisa.com"
@@ -56,3 +61,6 @@ ACCESS_TEAM_DOMAIN = "knoppsmart.cloudflareaccess.com"
 ACCESS_AUD = "1db767dd8795d61e241e75d5daf31e9fcfe67db88b13c331ba5cd103dfee9342"
 # De client-id (geen geheim) van het Access service token "CallBridge Mac-app"; het secret staat alleen in de app.
 CALLBRIDGE_ACCESS_CLIENT_ID = "0266749cf695f2d419da6fa34cfeb996.access"
+# De client-id (geen geheim) van het Access service token van de Orca-bot die de samenvatting schrijft (bot-API /api/bot/*).
+# Leeg: de bot-API weigert elke aanvraag met 403. Het secret van dat token staat alleen in het env-bestand van de bot.
+BOT_ACCESS_CLIENT_ID = ""

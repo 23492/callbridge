@@ -9,6 +9,7 @@ const LABEL = {
   uploading: 'Uploaden naar AssemblyAI',
   transcribing: 'Transcriberen',
   summarizing: 'Samenvatten',
+  waiting_for_summary: 'Wacht op samenvatting',
   writing: 'Salesforce bijwerken',
   waiting_for_account: 'Wacht op account',
   dry_run: 'Klaar (dry-run, niets geschreven)',
@@ -84,6 +85,21 @@ async function list() {
   }
 }
 
+const JOB_STATE = { open: ['bezig', 'Gemeld, nog niet opgehaald'], bezig: ['bezig', 'De bot is bezig'], klaar: ['klaar', 'Geleverd'], mislukt: ['mislukt', 'Mislukt'] }
+// The summary job for the Orca bot (jobs.js): status, the notice to the webhook, refusals, and "Opnieuw melden".
+function jobCard(j) {
+  if (!j) return ''
+  const [s, t] = JOB_STATE[j.status] ?? ['bezig', j.status]
+  const open = j.status === 'open' || j.status === 'bezig'
+  const refusals = (j.lastRefusal ?? []).map((p) => `<li>${esc(p)}</li>`).join('')
+  return `<section class="card" data-component="samenvatting-job"><header><h2>Samenvatting door de Orca-bot</h2></header><section>
+    <p><span class="tui-status" data-state="${s}">${esc(t)}</span> <span class="muted">Melding: ${esc(j.notifyStatus ?? 'nog niet verstuurd')}${j.notifiedAt ? ` (${esc(when(j.notifiedAt))})` : ''}. Model: ${esc(j.modelHint ?? '')}.</span></p>
+    ${j.refusals ? `<p class="muted">${j.refusals} keer geweigerd${refusals ? ', laatste reden:' : '.'}</p>${refusals ? `<ul class="points">${refusals}</ul>` : ''}` : ''}
+    ${j.error ? `<p class="muted">${esc(j.error)}</p>` : ''}
+    ${open && j.notifyStatus !== 'gemeld' ? `<div class="actions"><button class="btn-outline" data-notify="${esc(j.id)}">Opnieuw melden</button></div>` : ''}
+  </section></section>`
+}
+
 async function detail(ref) {
   const c = await api(`calls/${encodeURIComponent(ref)}`)
   const actions = (c.actions ?? []).map((a) => `<li>${esc(a.description)}${a.due_date ? ` <span class="src">${esc(a.due_date)}</span>` : ''}${a.is_follow_up_call ? ' <span class="badge-outline">follow-up call</span>' : ''}</li>`).join('')
@@ -102,6 +118,7 @@ async function detail(ref) {
       <div><h1>${esc(c.who)}</h1><div class="meta">${statusHtml(c)}<span>${esc(when(c.startedAt))}</span><span>${esc(c.direction)}</span><span class="tui-num">${esc(c.clientRef)}</span></div></div>
       <div class="actions"><a class="btn-outline" href="#/">Terug</a>${c.retry ? ` <button class="btn" data-retry="${esc(c.clientRef)}">Opnieuw proberen</button>` : c.reprocess ? ` <button class="btn-outline" data-reprocess="${esc(c.clientRef)}">Opnieuw verwerken</button>` : ''}</div>
     </div>
+    ${jobCard(c.summaryJob)}
     ${c.error ? `<section class="card" data-component="fout"><header><h2>Fout</h2></header><section><span class="tui-status" data-state="mislukt">${esc(c.error)}</span></section></section>` : ''}
     <div class="grid">
       <div class="stack">
@@ -126,6 +143,17 @@ async function render() {
 }
 
 app.addEventListener('click', async (ev) => {
+  const job = ev.target?.dataset?.notify
+  if (job) {
+    ev.target.disabled = true
+    try {
+      const r = await api(`jobs/${encodeURIComponent(job)}/notify`, { method: 'POST' })
+      if (r.notify !== 'gemeld') alert(`De melding kwam niet aan: ${r.notify}.`)
+    } catch (e) {
+      alert(e.message)
+    }
+    return render()
+  }
   const ref = ev.target?.dataset?.retry ?? ev.target?.dataset?.reprocess
   if (!ref) return
   const action = ev.target.dataset.retry ? 'retry' : 'reprocess'

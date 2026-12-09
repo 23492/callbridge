@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { formatTranscript, formatTimeMs } from '../src/assemblyai.js'
-import { normalizeDueDate, extractText } from '../src/gemini.js'
+import { normalizeDueDate } from '../src/jobs.js'
 import { callbackTaskPayload, callTaskPayload, nnoTaskPayload, noteRecord, overdueFollowupsSoql, searchTerm, isFollowupSubject } from '../src/salesforce.js'
 import { followUpDateOf } from '../src/pipeline.js'
 import { readMultipart } from '../src/multipart.js'
@@ -61,14 +61,12 @@ test('_normalize_due_date', () => {
   assert.equal(normalizeDueDate(null, today), null)
 })
 
-test('_format_transcript and _extract_text', () => {
+test('_format_transcript', () => {
   assert.equal(formatTimeMs(125_999), '2:05')
   const t = formatTranscript({ utterances: [{ speaker: 'A', start: 0, end: 1500, text: 'Hoi' }], audio_duration: 2 })
   assert.equal(t.full_text, '[0:00 - 0:01] Speaker A: Hoi')
   assert.equal(t.language_code, 'unknown')
   assert.equal(formatTranscript({ text: 'plain', audio_duration: 1 }).full_text, 'plain')
-  assert.equal(extractText({ candidates: [{ content: { parts: [{ text: 'x', thought: true }, { text: 'a' }, { text: 'b' }] } }] }), 'a\nb')
-  assert.throws(() => extractText({ candidates: [] }), /geen candidates/)
 })
 
 test('multipart: a boundary split over chunks, fields first, file bytes intact', async () => {

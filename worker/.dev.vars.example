@@ -4,5 +4,7 @@ CALLBRIDGE_SWITCH=live
 # Lokaal zonder Salesforce-login: lezen uit, anders geeft elke upload 503 salesforce.
 SF_READS=off
 ASSEMBLYAI_API_KEY=
-GEMINI_API_KEY=
+# De Orca-webhook voor de samenvatting-job en de bearer van de bot-API (minstens 32 tekens).
+ORCA_JOB_WEBHOOK_URL=
+BOT_API_TOKEN=
 FLAG_WEBHOOK_URL=

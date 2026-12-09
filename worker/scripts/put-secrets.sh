@@ -8,14 +8,16 @@
 # command, and the value never reaches the screen, a file, an argument or the shell history. An empty value is refused,
 # so a good secret is never overwritten with nothing. Wrangler uses its OAuth login; CLOUDFLARE_API_TOKEN is ignored.
 #
-# Allowed names: ASSEMBLYAI_API_KEY, GEMINI_API_KEY, FLAG_WEBHOOK_URL. SF_REFRESH_TOKEN goes only through
-# scripts/sf-login-worker.sh.
+# Allowed names: ASSEMBLYAI_API_KEY, ORCA_JOB_WEBHOOK_URL (the Orca webhook that starts the summary chat), BOT_API_TOKEN
+# (the bearer of the bot-API, at least 32 characters; the same value goes in the bot's env file) and FLAG_WEBHOOK_URL.
+# SF_REFRESH_TOKEN goes only through scripts/sf-login-worker.sh. A generated BOT_API_TOKEN can come from a file on stdin:
+#   scripts/put-secrets.sh BOT_API_TOKEN < <file with the token>
 set -euo pipefail
 set +x
 cd "$(dirname "$0")/.."
 unset CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL
 WRANGLER=${WRANGLER:-"npx --no-install wrangler"}
-ALLOWED=(ASSEMBLYAI_API_KEY GEMINI_API_KEY FLAG_WEBHOOK_URL)
+ALLOWED=(ASSEMBLYAI_API_KEY ORCA_JOB_WEBHOOK_URL BOT_API_TOKEN FLAG_WEBHOOK_URL)
 
 names=("$@")
 if ((${#names[@]} == 0)); then
@@ -38,7 +40,8 @@ for n in "${names[@]}"; do
     exit 3
   fi
   case "$n" in
-    FLAG_WEBHOOK_URL) [[ "$value" == https://* ]] || { unset value; echo "STOP: FLAG_WEBHOOK_URL moet met https:// beginnen; er is niets gezet." >&2; exit 4; } ;;
+    FLAG_WEBHOOK_URL | ORCA_JOB_WEBHOOK_URL) [[ "$value" == https://* ]] || { unset value; echo "STOP: $n moet met https:// beginnen; er is niets gezet." >&2; exit 4; } ;;
+    BOT_API_TOKEN) ((${#value} >= 32)) || { unset value; echo "STOP: BOT_API_TOKEN moet minstens 32 tekens zijn; er is niets gezet." >&2; exit 4; } ;;
   esac
   printf '%s' "$value" | $WRANGLER secret put "$n" >/dev/null 2>&1 || { unset value; echo "STOP: wrangler secret put $n mislukte; is wrangler ingelogd?" >&2; exit 5; }
   unset value
