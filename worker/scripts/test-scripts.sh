@@ -69,7 +69,9 @@ rm -f "$W/log/secret-"*
 : > "$W/log/wrangler"
 
 # ---------- deploy-worker.sh ----------
-cp "$WORKER/wrangler.toml" "$W/wrangler.toml"
+# The committed wrangler.toml carries the deployed database id and Access AUD; the script tests start from the
+# placeholders, as before the first deploy.
+sed -e 's/^database_id = ".*"/database_id = "00000000-0000-0000-0000-000000000000"/' -e 's/^ACCESS_AUD = ".*"/ACCESS_AUD = "PLACEHOLDER-access-aud"/' "$WORKER/wrangler.toml" > "$W/wrangler.toml"
 run_deploy() { CONFIG="$W/wrangler.toml" WRANGLER="$W/bin/wrangler" CURL="$W/bin/curl" "$HERE/deploy-worker.sh" "$@" 2>&1; }
 
 if out=$(run_deploy); then bad "deploy: must stop without ACCESS_AUD"; else ok "deploy: stops without an Access AUD"; fi
