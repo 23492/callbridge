@@ -115,6 +115,8 @@ function outbound(mocks) {
       }
     }
     if (url.host === 'flag.example.test') return jsonRes(200, { ok: true })
+    // The Cloudflare Access team keys (tests that sign their own Access JWTs set mocks.accessJwks).
+    if (url.host === 'team.example.test' && url.pathname === '/cdn-cgi/access/certs' && mocks.accessJwks) return jsonRes(200, { keys: mocks.accessJwks })
     if (url.host === 'orca.example.test') {
       mocks.hooks.push(JSON.parse(body))
       return jsonRes(mocks.hookStatus, { ok: mocks.hookStatus < 300 })
